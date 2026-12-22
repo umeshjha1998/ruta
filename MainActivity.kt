@@ -319,7 +319,6 @@ class MainActivity : Activity(), Host {
         })
         connection.navigationEnabled = prefs.getBoolean("nav_forward", true)
         current = adapter
-        NavBridge.addListener(navListener)
         PhoneBridge.addListener(phoneListener)
         PhoneBridge.addMessageListener(iqubeMessages)
         RideLive.addListener(rideListener)
@@ -359,7 +358,8 @@ class MainActivity : Activity(), Host {
         visible = true
         // Bluetooth toggled from quick settings does not resume the activity.
         val filter = IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED)
-        if (Build.VERSION.SDK_INT >= 33) registerReceiver(bluetoothReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        // Protected system broadcast: exported is required on API 33+ so the system Bluetooth service can deliver it.
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(bluetoothReceiver, filter, Context.RECEIVER_EXPORTED)
         else registerReceiver(bluetoothReceiver, filter)
         // Now playing, calls and counts while Ruta is in front (the scooter link holds it while connected).
         PhoneBridge.start(this, this)
