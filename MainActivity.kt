@@ -164,6 +164,7 @@ class MainActivity : Activity(), Host {
     private var visible = false
     private var renderPosted = false
     private val renderTask = Runnable { renderPosted = false; render() }
+    private var tickJob: Job? = null
     // The ride notification's Disconnect is a rider's disconnect: Bluetooth turning on again must not reconnect.
     private val stopHandle: () -> Unit = { userDisconnected = true; if (::current.isInitialized) current.disconnect() }
     /** The link dropped by itself and is being retried: the reconnect is quiet (no "Scooter connected"). */
@@ -350,12 +351,13 @@ class MainActivity : Activity(), Host {
         if (!Demo.active) ui.launch(io) { runCatching { telemetry.prune(System.currentTimeMillis()) } }
         loadRideData()
         loadLastKnown()
-        ui.launch { while (isActive) { tick(); delay(1_000) } }
+        ensureTicker()
     }
 
     override fun onStart() {
         super.onStart()
         visible = true
+        ensureTicker()
         // Bluetooth toggled from quick settings does not resume the activity.
         val filter = IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED)
         // Protected system broadcast: exported is required on API 33+ so the system Bluetooth service can deliver it.
@@ -391,6 +393,7 @@ class MainActivity : Activity(), Host {
         if (!::current.isInitialized || (current.phase == LinkPhase.IDLE && !current.reconnecting)) {
             NavBridge.removeListener(navListener)
         }
+        pauseTickerIfIdle()
         foreground()?.let { (name, screen) -> screenCall(name, "hide", Unit) { screen.onHide() } }
         PhoneBridge.stop(this)
         super.onStop()
@@ -1081,7 +1084,7 @@ class MainActivity : Activity(), Host {
         lastError = null
         current.connect(mac, pin = null)
         RideInputs.link(current.phase)
-        if (current.phase != LinkPhase.IDLE) startRideService()
+        if (current.phase != LinkPhase.IDLE) { ensureTicker(); startRideService() }
         else if (released) onEnded(linkLost = false) // Nothing replaced the released link: end as it would have.
     }
 
@@ -1391,6 +1394,7 @@ class MainActivity : Activity(), Host {
         try { startService(Intent(this, RideService::class.java).setAction(RideService.ACTION_STOP)) }
         catch (_: Exception) { stopService(Intent(this, RideService::class.java)) }
         if (!visible) NavBridge.removeListener(navListener)
+        pauseTickerIfIdle()
         scheduleRender()
     }
 
@@ -2441,6 +2445,18 @@ class MainActivity : Activity(), Host {
         if (renderPosted) return
         renderPosted = true
         handler.post(renderTask)
+    }
+
+    private fun ensureTicker() {
+        if (tickJob?.isActive == true) return
+        tickJob = ui.launch { while (isActive) { tick(); delay(1_000) } }
+    }
+
+    private fun pauseTickerIfIdle() {
+        if (visible || Demo.active) return
+        if (::current.isInitialized && (current.phase != LinkPhase.IDLE || current.reconnecting)) return
+        tickJob?.cancel()
+        tickJob = null
     }
 
     private fun tick() {
