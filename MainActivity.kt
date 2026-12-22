@@ -348,7 +348,10 @@ class MainActivity : Activity(), Host {
         // A demo file left behind (Ruta was killed during a demo) is never shown as history: it goes.
         if (!Demo.active) ui.launch(io) { runCatching { TelemetryStore.deleteDemo(this@MainActivity) } }
         if (saved.isEmpty() && !Demo.active) showOnboarding(addOnly = false)
-        if (!Demo.active) ui.launch(io) { runCatching { telemetry.prune(System.currentTimeMillis()) } }
+        if (!Demo.active) ui.launch(io) {
+            runCatching { telemetry.prune(System.currentTimeMillis()) }
+                .onFailure { appendLog("History prune failed: ${it.javaClass.simpleName}") }
+        }
         loadRideData()
         loadLastKnown()
         ensureTicker()
