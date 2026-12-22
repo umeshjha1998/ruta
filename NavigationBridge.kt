@@ -274,6 +274,7 @@ class MapsNavigationListener : NotificationListenerService() {
 
     private fun onMapsNotification(sbn: StatusBarNotification) {
         val notification = sbn.notification
+        if (notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
         val navigation = notification.category == Notification.CATEGORY_NAVIGATION ||
             (notification.flags and Notification.FLAG_ONGOING_EVENT != 0 && notification.group.orEmpty().contains("navigation", ignoreCase = true))
         if (!navigation) return
@@ -288,7 +289,7 @@ class MapsNavigationListener : NotificationListenerService() {
         val cue = MapsNavigationParser.parse(title, text, subText, short, progress, progressMax)
         val raw = listOfNotNull(title, text, subText).joinToString(" | ") +
             (progressMax?.let { " | ${progress ?: 0}/$it m" } ?: "") + (short?.let { " | short '$it'" } ?: "")
-        activeKey = sbn.key
+        if (cue != null) activeKey = sbn.key
         NavBridge.update(cue, raw)
     }
 
