@@ -363,6 +363,7 @@ class MainActivity : Activity(), Host {
         else registerReceiver(bluetoothReceiver, filter)
         // Now playing, calls and counts while Ruta is in front (the scooter link holds it while connected).
         PhoneBridge.start(this, this)
+        NavBridge.addListener(navListener)
         Alerts.inApp = alertSink
         foreground()?.let { (name, screen) -> screenCall(name, "show", Unit) { screen.onShow() } }
         render()
@@ -387,6 +388,9 @@ class MainActivity : Activity(), Host {
         visible = false
         if (Alerts.inApp === alertSink) Alerts.inApp = null
         runCatching { unregisterReceiver(bluetoothReceiver) }
+        if (!::current.isInitialized || (current.phase == LinkPhase.IDLE && !current.reconnecting)) {
+            NavBridge.removeListener(navListener)
+        }
         foreground()?.let { (name, screen) -> screenCall(name, "hide", Unit) { screen.onHide() } }
         PhoneBridge.stop(this)
         super.onStop()
@@ -1386,6 +1390,7 @@ class MainActivity : Activity(), Host {
         // first; stopService could overtake it and make Android kill the app for a missing startForeground.
         try { startService(Intent(this, RideService::class.java).setAction(RideService.ACTION_STOP)) }
         catch (_: Exception) { stopService(Intent(this, RideService::class.java)) }
+        if (!visible) NavBridge.removeListener(navListener)
         scheduleRender()
     }
 
