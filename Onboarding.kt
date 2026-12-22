@@ -1543,6 +1543,7 @@ private class SignalBarsView(context: Context) : View(context) {
     private val on = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Theme.onSurfaceVariant }
     private val off = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Theme.outlineVariant }
     private val rect = RectF()
+    private val heights = floatArrayOf(dpf(5f), dpf(8.5f), dpf(12f), dpf(15.5f))
 
     var level: Int = -1
         set(value) {
@@ -1560,7 +1561,6 @@ private class SignalBarsView(context: Context) : View(context) {
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val barW = dpf(3.5f); val gap = dpf(2.5f)
-        val heights = floatArrayOf(dpf(5f), dpf(8.5f), dpf(12f), dpf(15.5f))
         val total = barW * 4 + gap * 3
         var x = (width - total) / 2f
         val bottom = height / 2f + dpf(8f)
