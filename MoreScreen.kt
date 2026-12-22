@@ -138,6 +138,9 @@ class MoreScreen(private val host: Host) : Screen {
     }.apply { tooltipText = "Sets the iQube display clock from this phone when the scooter needs it to keep sending data" }
 
     private val permissionRows = AppPermission.entries.map { PermissionRow(it) }
+    private val permissionsChevron = IconView(ctx, "expand_more", description = "Show permissions")
+    private val permissionsSummary = ListItem(ctx, "All permissions", "Granted", "shield", permissionsChevron) { togglePermissions() }
+    private var permissionsExpanded = false
     private var permissionsAt = 0L
 
     // ------------------------------------------------------------------ about
@@ -171,6 +174,7 @@ class MoreScreen(private val host: Host) : Screen {
 
         addSection("Permissions")
         val permissions = ListGroup(ctx)
+        permissions.addView(permissionsSummary)
         permissionRows.forEach { permissions.addView(it.item) }
         page.add(permissions, 0)
 
@@ -532,11 +536,29 @@ class MoreScreen(private val host: Host) : Screen {
         notificationsBlocked = host.permission(AppPermission.NOTIFICATIONS) == PermissionState.BLOCKED
     }
 
+    private fun togglePermissions() {
+        permissionsExpanded = !permissionsExpanded
+        permissionsSummary.haptic(HapticFeedbackConstants.CLOCK_TICK)
+        renderPermissionsVisibility()
+    }
+
+    private fun renderPermissionsVisibility() {
+        val missing = permissionRows.count { it.needsAction }
+        val expanded = permissionsExpanded || missing > 0
+        permissionsSummary.setHeadline(if (missing == 0) "All permissions" else "Permissions")
+        if (missing == 0) permissionsSummary.setSupporting("Granted", Theme.onSurfaceVariant)
+        else permissionsSummary.setSupporting("$missing need attention", Theme.error)
+        permissionsChevron.setIcon(if (expanded) "expand_less" else "expand_more")
+        permissionsChevron.setDescription(if (expanded) "Hide permissions" else "Show permissions")
+        permissionRows.forEach { it.syncVisibility(expanded) }
+    }
+
     private fun refreshPermissions(force: Boolean) {
         val now = SystemClock.uptimeMillis()
         if (!force && now - permissionsAt < 3_000L) return
         permissionsAt = now
         permissionRows.forEach { it.update(host.permission(it.permission)) }
+        renderPermissionsVisibility()
         readAlertAccess()
     }
 
@@ -1188,6 +1210,11 @@ class MoreScreen(private val host: Host) : Screen {
         // M1: every permission wears the standard tonal circle; only the state text turns error-coloured.
         val item = ListItem(ctx, permission.label, null, permission.icon).apply { tooltipText = permissionTip(permission) }
         private var state: PermissionState? = null
+        val needsAction: Boolean get() = state != null && state != PermissionState.GRANTED && state != PermissionState.NOT_NEEDED
+
+        fun syncVisibility(expanded: Boolean) {
+            item.visible(expanded && state != PermissionState.NOT_NEEDED)
+        }
 
         private fun request() {
             item.haptic(HapticFeedbackConstants.CONFIRM)
@@ -1198,7 +1225,6 @@ class MoreScreen(private val host: Host) : Screen {
         fun update(next: PermissionState) {
             if (next == state) return
             state = next
-            item.visible(next != PermissionState.NOT_NEEDED)
             if (next == PermissionState.GRANTED) {
                 item.setTrailing(ok)
                 item.setSupporting(null)

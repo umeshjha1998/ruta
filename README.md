@@ -14,9 +14,17 @@ calls on the scooter's own display. Everything stays on your phone: no account, 
 </p>
 
 <p align="center">
-  <a href="https://github.com/CODESURGEN/ruta/releases/latest"><b>Download the latest APK</b></a> ·
+  <a href="https://github.com/umeshjha1998/ruta/releases/latest"><b>Download the latest APK</b></a> ·
   Android 11+ · about 2 MB · Apache-2.0
 </p>
+
+## Recent improvements (fork)
+
+- **Reliability & Android 13–16:** Fixed `ACTION_STATE_CHANGED` receiver registration (`RECEIVER_EXPORTED`) so Bluetooth toggles trigger auto-connect on Android 13+, and guarded `RideService.goForeground()` against revoked `BLUETOOTH_CONNECT`.
+- **Battery & idle wakeups:** Stopped background 1 Hz `NavBridge` GPS polling when no scooter is connected, and paused `MainActivity`'s 1 Hz ticker when backgrounded and idle.
+- **Performance & diagnostics:** Removed per-draw allocation in `SignalBarsView`, aggregated `TelemetryStore.rideStats` in SQLite, and logged prune/efficiency errors to `DiagLog`.
+- **Minimal UX:** Added progressive disclosure for Permissions in **More** (collapses to a single `"All permissions · Granted"` row when healthy; auto-expands when action is needed).
+- **Toolchain:** Fixed Kotlin 2.1 expression-body compilation in `MapsNavigationParser.phraseDistance` so all 20 host test suites and `build.sh` pass cleanly.
 
 ## Features
 
@@ -49,8 +57,8 @@ Other Vida models may work; please open an issue with what you see.
 
 ## Install
 
-1. Open the [latest release](https://github.com/CODESURGEN/ruta/releases/latest) on your phone and
-   download `ruta-1.1.0.apk`.
+1. Open the [latest release](https://github.com/umeshjha1998/ruta/releases/latest) on your phone and
+   download `ruta-1.1.0.apk` (or build locally with `bash build.sh --unsigned` for `dist/ruta-1.1.0-unsigned.apk`).
 2. Open the file. When Android asks, allow your browser (or file manager) to
    **install unknown apps**.
 3. **Play Protect.** Ruta is not on Google Play and reads notifications (for Maps directions and
