@@ -77,6 +77,7 @@ class RidesScreen(private val host: Host) : Screen {
     private var requestedRevision = -1
     private var limit = PAGE
     private var listLoaded = false
+    private var loadedDemo: Boolean? = null
     private var animateNextList = true
     private val rows = HashMap<Long, RideRow>()
 
@@ -174,9 +175,11 @@ class RidesScreen(private val host: Host) : Screen {
     override fun onShow() {
         RideLive.addListener(listener)
         locatedAt = 0L
-        animateNextList = true
         renderLive(System.currentTimeMillis())
-        loadList()
+        if (!listLoaded || host.ride.revision != requestedRevision || loadedDemo != host.store.isDemo) {
+            animateNextList = !listLoaded || loadedDemo != host.store.isDemo
+            loadList()
+        }
     }
 
     override fun onHide() = RideLive.removeListener(listener)
@@ -300,7 +303,13 @@ class RidesScreen(private val host: Host) : Screen {
             val data = try {
                 withContext(Dispatchers.IO) {
                     // One extra row tells whether older rides exist.
-                    store.rides(count + 1) to store.rides(Int.MAX_VALUE, week)
+                    val rides = store.rides(count + 1)
+                    val thisWeek = if (rides.size <= count || rides[count - 1].start < week) {
+                        rides.filter { it.start >= week }
+                    } else {
+                        store.rides(Int.MAX_VALUE, week)
+                    }
+                    rides to thisWeek
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (e: Exception) { RideLive.log("Rides: could not load rides (${e.javaClass.simpleName}: ${e.message})"); null }
@@ -317,6 +326,7 @@ class RidesScreen(private val host: Host) : Screen {
             return
         }
         listLoaded = true
+        loadedDemo = store.isDemo
         errorView.visible(false)
         list.removeAllViews()
         rows.clear()
@@ -340,10 +350,17 @@ class RidesScreen(private val host: Host) : Screen {
         animateNextList = false
         val entering = ArrayList<View>()
         val now = System.currentTimeMillis()
-        val today = localDayStart(now)
-        val yesterday = localDayStart(today - 1)
+        val cal = Calendar.getInstance()
+        fun dayStart(ms: Long): Long {
+            cal.timeInMillis = ms
+            cal.set(Calendar.HOUR_OF_DAY, 0); cal.set(Calendar.MINUTE, 0)
+            cal.set(Calendar.SECOND, 0); cal.set(Calendar.MILLISECOND, 0)
+            return cal.timeInMillis
+        }
+        val today = dayStart(now)
+        val yesterday = dayStart(today - 1)
         var first = true
-        for ((day, dayRides) in shownRides.groupBy { localDayStart(it.start) }) {
+        for ((day, dayRides) in shownRides.groupBy { dayStart(it.start) }) {
             val title = when (day) { today -> "Today"; yesterday -> "Yesterday"; else -> Fmt.date(day) }
             val header = row().apply {
                 addView(sectionHeader(title), weighted())
@@ -945,6 +962,17 @@ private class SkeletonRow(context: Context) : View(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Theme.surfaceContainerHigh }
     private val rect = RectF()
     private val origin = SystemClock.uptimeMillis()
+    private val marginL = dpf(Spacing.L.toFloat())
+    private val marginM = dpf(Spacing.M.toFloat())
+    private val thumbSize = dpf(64f)
+    private val thumbRadius = dpf(Shapes.LARGE)
+    private val lineRadius = dpf(6f)
+    private val y4 = dpf(4f)
+    private val y18 = dpf(18f)
+    private val y27 = dpf(27f)
+    private val y39 = dpf(39f)
+    private val y50 = dpf(50f)
+    private val y62 = dpf(62f)
 
     init { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
 
@@ -955,17 +983,16 @@ private class SkeletonRow(context: Context) : View(context) {
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         paint.alpha = (255 * skeletonPulse(origin)).roundToInt()
-        val left = dpf(Spacing.M.toFloat())
-        val top = (height - dpf(64f)) / 2
-        rect.set(left, top, left + dpf(64f), top + dpf(64f))
-        canvas.drawRoundRect(rect, dpf(Shapes.LARGE), dpf(Shapes.LARGE), paint)
-        val textLeft = rect.right + dpf(Spacing.L.toFloat())
-        val textWidth = width - textLeft - dpf(Spacing.L.toFloat())
+        val left = marginM
+        val top = (height - thumbSize) / 2
+        rect.set(left, top, left + thumbSize, top + thumbSize)
+        canvas.drawRoundRect(rect, thumbRadius, thumbRadius, paint)
+        val textLeft = rect.right + marginL
+        val textWidth = width - textLeft - marginL
         if (textWidth > 0) {
-            val r = dpf(6f)
-            rect.set(textLeft, top + dpf(4f), textLeft + textWidth * 0.62f, top + dpf(18f)); canvas.drawRoundRect(rect, r, r, paint)
-            rect.set(textLeft, top + dpf(27f), textLeft + textWidth * 0.36f, top + dpf(39f)); canvas.drawRoundRect(rect, r, r, paint)
-            rect.set(textLeft, top + dpf(50f), textLeft + textWidth * 0.8f, top + dpf(62f)); canvas.drawRoundRect(rect, r, r, paint)
+            rect.set(textLeft, top + y4, textLeft + textWidth * 0.62f, top + y18); canvas.drawRoundRect(rect, lineRadius, lineRadius, paint)
+            rect.set(textLeft, top + y27, textLeft + textWidth * 0.36f, top + y39); canvas.drawRoundRect(rect, lineRadius, lineRadius, paint)
+            rect.set(textLeft, top + y50, textLeft + textWidth * 0.8f, top + y62); canvas.drawRoundRect(rect, lineRadius, lineRadius, paint)
         }
         if (Motion.enabled() && isShown) postInvalidateOnAnimation()
     }
@@ -994,6 +1021,10 @@ private class RouteThumbnail(context: Context) : View(context) {
     private val rect = RectF()
     private val glyph: Drawable = Icons.drawable(context, "route", tint = Theme.onSurfaceVariant)
     private val origin = SystemClock.uptimeMillis()
+    private val cornerRadius = dpf(Shapes.LARGE)
+    private val dotStartR = dpf(3f)
+    private val dotRingR = dpf(4.5f)
+    private val dotEndR = dpf(3.5f)
 
     init { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
 
@@ -1035,24 +1066,23 @@ private class RouteThumbnail(context: Context) : View(context) {
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         rect.set(0f, 0f, width.toFloat(), height.toFloat())
-        val radius = dpf(Shapes.LARGE)
         val track = points
         if (track == null) {
             panel.alpha = (255 * skeletonPulse(origin)).roundToInt()
-            canvas.drawRoundRect(rect, radius, radius, panel)
+            canvas.drawRoundRect(rect, cornerRadius, cornerRadius, panel)
             if (Motion.enabled() && isShown) postInvalidateOnAnimation()
             return
         }
         panel.alpha = 255
-        canvas.drawRoundRect(rect, radius, radius, panel)
+        canvas.drawRoundRect(rect, cornerRadius, cornerRadius, panel)
         if (xy.size < 4) { glyph.draw(canvas); return }
         if (straight) canvas.drawLine(xy[0], xy[1], xy[xy.size - 2], xy[xy.size - 1], dashed) else canvas.drawPath(path, line)
         dot.color = Theme.onSurfaceVariant
-        canvas.drawCircle(xy[0], xy[1], dpf(3f), dot)
+        canvas.drawCircle(xy[0], xy[1], dotStartR, dot)
         dot.color = Theme.surfaceContainerHigh
-        canvas.drawCircle(xy[xy.size - 2], xy[xy.size - 1], dpf(4.5f), dot)
+        canvas.drawCircle(xy[xy.size - 2], xy[xy.size - 1], dotRingR, dot)
         dot.color = Theme.primary
-        canvas.drawCircle(xy[xy.size - 2], xy[xy.size - 1], dpf(3.5f), dot)
+        canvas.drawCircle(xy[xy.size - 2], xy[xy.size - 1], dotEndR, dot)
     }
 }
 

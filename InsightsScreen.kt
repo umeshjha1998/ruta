@@ -56,11 +56,13 @@ class InsightsScreen(private val host: Host) : Screen {
     private var job: Job? = null
     private var loaded = false
     private var loadedAt = 0L
+    private var loadedDemo: Boolean? = null
     /** Revision of the last load started; RideLive fires every second, so compare with this. */
     private var requestedRevision = -1
     private var shown = false
     private var snapshot: Snapshot? = null
     private var sessions: List<ChargeSession> = emptyList()
+    private var sessionsKey: List<Any?>? = null
     private var allSessions = false
     private val listener: () -> Unit = { if (host.ride.revision != requestedRevision) load(Mode.SILENT) }
 
@@ -146,7 +148,12 @@ class InsightsScreen(private val host: Host) : Screen {
     override fun onShow() {
         shown = true
         RideLive.addListener(listener)
-        load(if (loaded) Mode.SILENT else Mode.FIRST)
+        val now = System.currentTimeMillis()
+        if (loaded && host.ride.revision == requestedRevision && loadedDemo == host.store.isDemo && now - loadedAt < REFRESH_MS) {
+            renderHeaders()
+        } else {
+            load(if (loaded) Mode.SILENT else Mode.FIRST)
+        }
     }
 
     override fun onHide() {
@@ -239,7 +246,6 @@ class InsightsScreen(private val host: Host) : Screen {
     private fun query(store: TelemetryStore, wanted: ChartRange, now: Long, auto: Boolean): Snapshot {
         val range = if (auto) fittingRange(store, now) else wanted
         val since = now - range.spanMs
-        val allRides = store.rides(MAX_RIDES)
         val efficiency = store.efficiency() // The range model's own value and ride count (I3).
         return Snapshot(
             range, since, now,
@@ -248,7 +254,7 @@ class InsightsScreen(private val host: Host) : Screen {
                 store.history(Metric.HEALTH, pack, since, range.buckets, now).filter { it.avg >= MIN_HEALTH }
             },
             temperature = store.temperatureTrend(since, range.buckets, now),
-            rides = allRides.filter { it.start >= since },
+            rides = store.rides(MAX_RIDES, since),
             sessions = store.chargeSessions(MAX_SESSIONS, since),
             kmPerPercent = efficiency.kmPerPercent,
             learnedFrom = efficiency.rides
@@ -280,6 +286,7 @@ class InsightsScreen(private val host: Host) : Screen {
             loadedAt = now
             if (result == null) { if (mode != Mode.SILENT || !loaded) showError(); return@launch }
             loaded = true
+            loadedDemo = store.isDemo
             show(result, mode)
         }
     }
@@ -315,7 +322,17 @@ class InsightsScreen(private val host: Host) : Screen {
         // Distance per local hour (24 h) or day, by ride start.
         val slotMs = s.range.slotMs
         val slots = s.range.slots(s.now)
-        val bars = slots.map { slot -> ValueAt(slot, s.rides.filter { it.start >= slot && it.start < slot + slotMs }.sumOf { it.distanceKm }) }
+        val totals = DoubleArray(slots.size)
+        for (ride in s.rides) {
+            val t = ride.start
+            for (i in slots.indices) {
+                if (t >= slots[i] && t < slots[i] + slotMs) {
+                    totals[i] += ride.distanceKm
+                    break
+                }
+            }
+        }
+        val bars = slots.mapIndexed { i, slot -> ValueAt(slot, totals[i]) }
         distanceChart.axis = axis
         distanceChart.title = "Distance per ${if (s.range == ChartRange.DAY) "hour" else "day"}, $period"
         distanceChart.setData(bars, slots.first(), slots.last() + slotMs, slotMs, "No rides", "route")
@@ -535,6 +552,10 @@ class InsightsScreen(private val host: Host) : Screen {
     // ---------------------------------------------------------------- charging sessions
 
     private fun renderSessions() {
+        val live = host.ride.charging?.start
+        val key = listOf(sessions.size, sessions.firstOrNull()?.start, sessions.firstOrNull()?.socEnd, sessions.firstOrNull()?.durationS, allSessions, live)
+        if (key == sessionsKey) return
+        sessionsKey = key
         sessionsGroup.removeAllViews()
         val gained = sessions.sumOf { it.gained.coerceAtLeast(0.0) }
         sessionsCount.set(Amounts.count(sessions.size))
@@ -546,7 +567,6 @@ class InsightsScreen(private val host: Host) : Screen {
             sessionsToggle.visible(false)
             return
         }
-        val live = host.ride.charging?.start
         val visible = if (allSessions) sessions else sessions.take(SESSIONS_SHOWN)
         visible.forEach { sessionsGroup.addView(sessionRow(it, it.start == live)) }
         sessionsToggle.visible(sessions.size > SESSIONS_SHOWN)
