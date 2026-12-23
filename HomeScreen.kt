@@ -1,6 +1,8 @@
 package dev.codesurgen.ruta
 
 import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Canvas
@@ -61,6 +63,12 @@ class HomeScreen(private val host: Host) : Screen {
     private val callOnScooter = IconView(ctx, "electric_moped", filled = true, tint = Theme.onPrimaryContainer, iconSizeDp = Icons.SMALL, description = "On scooter display")
     private val callEnd = ctx.actionButton("Decline", ButtonVariant.DESTRUCTIVE, "call_end") { endCall() }
     private val callAnswer = ctx.actionButton("Answer", ButtonVariant.FILLED, "call") { answerCall() }
+
+    // Active navigation handoff
+    private val navGroup = ListGroup(ctx)
+    private val navItem = ListItem(ctx, "Navigating", null, "navigation", IconView(ctx, "chevron_right")) {
+        host.selectTab(Destination.NAVIGATE)
+    }
 
     // Hero
     private val cluster = InstrumentCluster(ctx)
@@ -175,6 +183,7 @@ class HomeScreen(private val host: Host) : Screen {
         bar.trailing.addView(chip, LinearLayout.LayoutParams(WRAP, WRAP).apply { marginEnd = ctx.dp(Spacing.S) })
         bar.title = host.scooterName
         buildCall()
+        buildNav()
         buildHero()
         buildLive()
         buildParked()
@@ -209,6 +218,12 @@ class HomeScreen(private val host: Host) : Screen {
         callCard.addView(actions, ctx.params(Spacing.M))
         callCard.visibility = View.GONE
         page.add(callCard, Spacing.S)
+    }
+
+    private fun buildNav() {
+        navGroup.addView(navItem)
+        navGroup.visibility = View.GONE
+        page.add(navGroup, Spacing.S)
     }
 
     private fun buildHero() {
@@ -285,10 +300,20 @@ class HomeScreen(private val host: Host) : Screen {
 
     private fun buildState() {
         for (icon in listOf(ignitionIcon, lockIcon, immobilisedIcon)) stateRow.addView(icon, LinearLayout.LayoutParams(ctx.dp(Spacing.TOUCH), ctx.dp(Spacing.TOUCH)))
-        limitView.addView(IconView(ctx, "speed", tint = Theme.onSurfaceVariant, iconSizeDp = Icons.SMALL), LinearLayout.LayoutParams(ctx.dp(Icons.SMALL), ctx.dp(Icons.SMALL)))
+        immobilisedIcon.tint = Theme.onWarningContainer
+        immobilisedIcon.background = RoundedShapeDrawable(Theme.warningContainer, ctx.dpf(Shapes.FULL)).apply {
+            val i = ctx.dp(6)
+            setInsets(i, i, i, i)
+        }
+        limitView.addView(IconView(ctx, "speed", tint = Theme.onSecondaryContainer, iconSizeDp = Icons.SMALL), LinearLayout.LayoutParams(ctx.dp(Icons.SMALL), ctx.dp(Icons.SMALL)))
+        limitValue.tint(Theme.onSecondaryContainer)
         limitView.addView(limitValue, LinearLayout.LayoutParams(WRAP, WRAP).apply { marginStart = ctx.dp(6) })
         limitView.minimumHeight = ctx.dp(Spacing.TOUCH)
         limitView.setPadding(ctx.dp(12), 0, ctx.dp(12), 0)
+        limitView.background = RoundedShapeDrawable(Theme.secondaryContainer, ctx.dpf(Shapes.CHIP)).apply {
+            val i = ctx.dp(8)
+            setInsets(0, i, 0, i)
+        }
         limitView.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
         for (i in 0 until limitView.childCount) limitView.getChildAt(i).importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         tappable(limitView, Shapes.FULL) { explainSpeedLimit() }
@@ -356,8 +381,9 @@ class HomeScreen(private val host: Host) : Screen {
         val battery = host.battery
         val ride = host.ride
         if (ride.revision != loadedRevision || midnight(now) != dayStart) loadDay()
-        renderBar(link)
+        renderBar(link, battery, now)
         renderCall()
+        renderNav()
         renderHero(link, battery, ride)
         renderLive(ride)
         renderParked(link, ride, now)
@@ -376,10 +402,16 @@ class HomeScreen(private val host: Host) : Screen {
         lastPhase = link.phase
     }
 
-    private fun renderBar(link: LinkStatus) {
+    private fun renderBar(link: LinkStatus, battery: BatterySnapshot, now: Long) {
         bar.title = host.scooterName
         val ble = link.deviceName ?: host.activeScooter?.bleName
-        if (bar.subtitle?.toString() != ble) bar.subtitle = ble
+        val subtitle = if (link.phase != LinkPhase.READY && battery.hasData) {
+            val synced = "Synced ${parkedAgo(battery.updatedAt, now)}"
+            if (ble != null) "$ble · $synced" else synced
+        } else {
+            ble
+        }
+        if (bar.subtitle?.toString() != subtitle) bar.subtitle = subtitle
         val idle = link.phase == LinkPhase.IDLE
         // A retrying link that waits for the rider (iQube K10: charger + ignition) says why.
         val waiting = link.reconnecting && link.error != null
@@ -417,6 +449,20 @@ class HomeScreen(private val host: Host) : Screen {
         callEnd.visible(call.inCall)
         callEnd.text = if (call.phase == CallPhase.RINGING) "Decline" else "End"
         callAnswer.visible(call.phase == CallPhase.RINGING)
+    }
+
+    private fun renderNav() {
+        val preview = host.navPreview
+        val frame = preview.frame?.takeIf { it.active && !preview.testRunning }
+        navGroup.visible(frame != null)
+        if (frame == null) return
+        val m = frame.distanceMeters.coerceAtLeast(0)
+        val dist = if (m < 1000) "$m m" else "${m / 1000}.${m % 1000 / 100} km"
+        val road = frame.roadText.trim().ifEmpty { "Navigating" }
+        val suffix = if (preview.display == NavDisplay.SHOWING) " · On scooter" else ""
+        navItem.setIcon(Icons.turnName(frame.turn), filled = true)
+        navItem.setHeadline(road)
+        navItem.setSupporting("Next turn in $dist$suffix")
     }
 
     private fun renderHero(link: LinkStatus, battery: BatterySnapshot, ride: RideState) {
@@ -490,7 +536,13 @@ class HomeScreen(private val host: Host) : Screen {
             liveCard.contentDescription = "Riding: ${distance.text}, ${Fmt.duration(ride.durationS)}, top speed ${ride.peakKmh.roundToInt()} km/h. Details"
         } else if (charging != null) {
             liveIcon.setIcon("ev_station", filled = true); liveIcon.tint = Theme.charging
-            liveTitle.show("Charging")
+            val targetTitle = if (Alerts.enabled(ctx, AlertKind.CHARGE_TARGET)) {
+                val target = Alerts.chargeTarget(ctx)
+                if (target < 100) "Charging · Target $target %" else "Charging · Target full"
+            } else {
+                "Charging"
+            }
+            liveTitle.show(targetTitle)
             liveGps.visible(false)
             // Current charge only ("80" %); where it started is in the spoken text and the sheet.
             liveA.set("battery_charging_full", charging.socEnd.roundToInt().toString(), "%")
@@ -525,8 +577,9 @@ class HomeScreen(private val host: Host) : Screen {
         val street = parkedStreet
         val ago = parkedAgo(spot.time, now)
         val headline = street ?: "Parked"
+        val approx = if (spot.accuracyM >= 50.0) " · Approx." else ""
         // Alone (no street yet, or offline) the time is the line: sentence case, no leading "at".
-        val supporting = if (street != null) "Parked · $ago" else ago.removePrefix("at ").replaceFirstChar { it.uppercaseChar() }
+        val supporting = (if (street != null) "Parked · $ago" else ago.removePrefix("at ").replaceFirstChar { it.uppercaseChar() }) + approx
         val text = "$headline\n$supporting"
         if (text == parkedText) return
         parkedText = text
@@ -998,12 +1051,20 @@ class HomeScreen(private val host: Host) : Screen {
 
     /** Share (outlined) and Walk (filled), side by side across the sheet. */
     private fun parkedActions(spot: ParkedSpot): View = ctx.row().apply {
-        // "Share" fits beside "Walk" on narrow screens and large fonts; TalkBack hears the full action.
+        // "Share" and "Copy" fit beside "Walk"; TalkBack hears the full action.
         addView(ctx.outlinedButton("Share", "share") { shareSpot(spot) }.apply { contentDescription = "Share location" }, ctx.weighted())
+        addView(ctx.outlinedButton("Copy", "content_copy") { copySpot(spot) }.apply { contentDescription = "Copy coordinates" }, ctx.weighted(start = Spacing.S))
         lateinit var walk: ActionButton
         walk = ctx.filledButton("Walk", "directions") { explainSheet?.dismiss(); walkTo(spot, walk) }
         walk.contentDescription = "Walking directions to your scooter"
         addView(walk, ctx.weighted(start = Spacing.S))
+    }
+
+    private fun copySpot(spot: ParkedSpot) {
+        val clipboard = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+        clipboard.setPrimaryClip(ClipData.newPlainText("Scooter coordinates", RideMath.latLngText(spot.lat, spot.lng)))
+        parkedItem.haptic(HapticFeedbackConstants.CONFIRM)
+        host.showSnackbar("Coordinates copied")
     }
 
     /** Walking directions to [spot] in Google Maps (any browser when Maps is missing). */

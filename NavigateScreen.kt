@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.net.Uri
+import android.os.SystemClock
 import android.provider.Settings
 import android.text.TextUtils
 import android.view.Gravity
@@ -65,6 +66,15 @@ class NavigateScreen(private val host: Host) : Screen {
     private val dotShape = RoundedShapeDrawable(Theme.outline, ctx.dpf(Shapes.FULL))
     private val dot = View(ctx).apply { background = dotShape }
     private val statusLabel = ctx.singleLine("", Typography.labelLarge, Theme.onSurfaceVariant)
+    private val thenIcon = IconView(ctx, "navigation", filled = true, tint = Theme.onSurface, iconSizeDp = Icons.SMALL)
+    private val thenPill = ctx.row().apply {
+        gravity = Gravity.CENTER_VERTICAL
+        background = RoundedShapeDrawable(Theme.surfaceContainerHigh, ctx.dpf(Shapes.CHIP))
+        setPadding(ctx.dp(10), ctx.dp(4), ctx.dp(10), ctx.dp(4))
+        addView(ctx.singleLine("Then", Typography.labelMedium, Theme.onSurfaceVariant))
+        addView(thenIcon, LinearLayout.LayoutParams(ctx.dp(Icons.SMALL), ctx.dp(Icons.SMALL)).apply { marginStart = ctx.dp(4) })
+        visibility = View.GONE
+    }
     private val statusRow = ctx.row()
 
     private val turnTile = FrameLayout(ctx)
@@ -72,8 +82,11 @@ class NavigateScreen(private val host: Host) : Screen {
     private val turnIcon = IconView(ctx, "navigation", filled = true, tint = Theme.onSurface, iconSizeDp = 56)
     private val distance = ctx.singleLine("", Typography.displayMedium.withWeight(500), Theme.onSurface).tabular()
     private val distanceUnit = ctx.singleLine("", Typography.titleLarge.withWeight(400), Theme.onSurfaceVariant)
-    // One line, cut like the scooter display cuts it (RoadNames.TFT_CHARS, then "…").
-    private val road = ctx.singleLine("", Typography.titleLarge, Theme.onSurface)
+    // Up to two lines on the phone preview; the abbreviated TFT string is shown in explainHero().
+    private val road = ctx.textView("", Typography.titleLarge, Theme.onSurface).apply {
+        maxLines = 2
+        ellipsize = TextUtils.TruncateAt.END
+    }
     private val arrival = Fact("schedule", "Arrival")
     private val timeLeft = Fact("timer", "Time left")
     private val kmLeft = Fact("route", "Distance left")
@@ -81,6 +94,7 @@ class NavigateScreen(private val host: Host) : Screen {
 
     // Idle: the same layout, ghosted (cookie glyph, placeholder distance/road/facts) under "Start in Maps".
     private val cookie = CookieDrawable(Theme.secondaryContainer)
+    private val idleTitle = ctx.singleLine("Start in Maps", Typography.titleMedium, Theme.onSurface)
     private val idle = ctx.column()
 
     // ------------------------------------------------------------------ setup + switch
@@ -133,9 +147,11 @@ class NavigateScreen(private val host: Host) : Screen {
     private var linkShown: LinkPhase? = null
     private var locationShown: PermissionState? = null
     private var fullRoad: String? = null
+    private var tftRoad: String? = null
     /** Spoken road (Maps' full name, not the TFT hint) and second maneuver, for TalkBack and the sheet. */
     private var spokenRoad = ""
     private var thenTurn: Int? = null
+    private var routeStartedAt = 0L
     private var pulse: ObjectAnimator? = null
     private val turnPop = Spring(1f, Motion.STIFFNESS, 0.6f, 0.001f) { s -> turnTile.scaleX = s; turnTile.scaleY = s }
     /** 1 = the turn tile wears primaryContainer (directions are on the scooter), 0 = neutral preview. */
@@ -178,11 +194,13 @@ class NavigateScreen(private val host: Host) : Screen {
         hero.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
         hero.onClick { explainHero() }
 
-        // Status: dot + one or two words.
+        // Status: dot + one or two words + optional "Then" next-turn pill.
         statusRow.minimumHeight = ctx.dp(24)
+        statusRow.gravity = Gravity.CENTER_VERTICAL
         dot.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         statusRow.addView(dot, LinearLayout.LayoutParams(ctx.dp(8), ctx.dp(8)))
-        statusRow.addView(statusLabel, LinearLayout.LayoutParams(WRAP, WRAP).apply { marginStart = ctx.dp(Spacing.S) })
+        statusRow.addView(statusLabel, LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginStart = ctx.dp(Spacing.S) })
+        statusRow.addView(thenPill, LinearLayout.LayoutParams(WRAP, WRAP).apply { marginStart = ctx.dp(Spacing.S) })
 
         // Turn tile + distance + road, like the cluster.
         turnTile.background = tileShape
@@ -228,8 +246,7 @@ class NavigateScreen(private val host: Host) : Screen {
 
     /** Idle = the route layout ghosted: what will appear, before it appears. Same geometry, so no jump on start. */
     private fun buildIdle() {
-        val title = ctx.singleLine("Start in Maps", Typography.titleMedium, Theme.onSurface)
-        val head = ctx.row().apply { minimumHeight = ctx.dp(24); addView(title, LinearLayout.LayoutParams(WRAP, WRAP)) }
+        val head = ctx.row().apply { minimumHeight = ctx.dp(24); addView(idleTitle, LinearLayout.LayoutParams(WRAP, WRAP)) }
 
         val badge = FrameLayout(ctx).apply {
             background = cookie
@@ -348,7 +365,15 @@ class NavigateScreen(private val host: Host) : Screen {
         incoming.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         outgoing.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         troubleshootRow.visible(!route)
-        if (!route) { lastTurn = null; fullRoad = null; spokenRoad = ""; thenTurn = null; rangeLevel = null; setPulse(false) }
+        if (route) {
+            routeStartedAt = SystemClock.elapsedRealtime()
+            idleTitle.show("Start in Maps")
+        } else {
+            val endedLongRoute = routeStartedAt > 0L && SystemClock.elapsedRealtime() - routeStartedAt >= 60_000L
+            routeStartedAt = 0L
+            idleTitle.show(if (endedLongRoute) "Route ended · Start in Maps" else "Start in Maps")
+            lastTurn = null; fullRoad = null; tftRoad = null; spokenRoad = ""; thenTurn = null; rangeLevel = null; thenPill.visibility = View.GONE; setPulse(false)
+        }
     }
 
     private fun bindFrame(frame: NavFrame, testing: Boolean, preview: NavPreview) {
@@ -367,13 +392,15 @@ class NavigateScreen(private val host: Host) : Screen {
         // Mirror the display: its road width (Vida: TFT_CHARS), then "…"; nothing when the frame has no road
         // (the turn is already in the glyph and the spoken text). The full name is in the explain sheet.
         val roadText = frame.roadText.trim()
-        road.show(CapsUi.previewRoad(host.caps, roadText))
-        road.tint(Theme.onSurface)
-        // The frame's road may be a "Then …" hint; the sheet and TalkBack get Maps' road and the second turn.
         val cueRoad = preview.road?.trim()?.takeIf { !testing }
+        tftRoad = CapsUi.previewRoad(host.caps, roadText).takeIf { it.isNotEmpty() }
         spokenRoad = cueRoad ?: roadText
+        road.show(spokenRoad)
+        road.tint(Theme.onSurface)
         // A display that shows no second turn ([NavLimits.sendsNextTurn] false) gets no "Then" here either.
         thenTurn = preview.thenTurn?.takeIf { !testing && host.caps.nav?.sendsNextTurn != false }
+        thenPill.visible(thenTurn != null)
+        thenTurn?.let { thenIcon.setTurn(it) }
         fullRoad = spokenRoad.takeIf { it.isNotEmpty() } ?: preview.instruction?.takeIf { !testing && it.isNotBlank() }
 
         // Maps leaves some values out; a frame from elsewhere (test, demo) carries all of them.
@@ -463,6 +490,7 @@ class NavigateScreen(private val host: Host) : Screen {
             val rows = ArrayList<Pair<String, String>>()
             rows += "Scooter display" to mirror.label
             fullRoad?.let { rows += "Road" to it }
+            tftRoad?.takeIf { it != fullRoad }?.let { rows += "On scooter" to it }
             thenTurn?.let { rows += "Then" to Icons.turnDescription(it) }
             rows += arrival.what to arrival.display
             rows += timeLeft.what to timeLeft.display
@@ -616,6 +644,8 @@ class NavigateScreen(private val host: Host) : Screen {
             }
         }
         displayRow.checked = host.isEnabled(Feature.DIRECTIONS)
+        val allReady = accessOk && locationOk && link.phase == LinkPhase.READY && displayRow.checked
+        troubleshootRow.setSupporting(if (allReady) null else "Quick checks")
     }
 
     /**
@@ -735,6 +765,21 @@ class NavigateScreen(private val host: Host) : Screen {
             addView(accessCheck)
             addView(mapsCheck)
             addView(scooterCheck)
+            if (connected) {
+                addView(ListItem(
+                    ctx,
+                    "Send test turn",
+                    "Preview a sample turn on the scooter display",
+                    "electric_moped",
+                    ctx.tonalButton("Test") {
+                        troubleshootSheet?.dismiss()
+                        host.startDisplayTest()
+                    }
+                ) {
+                    troubleshootSheet?.dismiss()
+                    host.startDisplayTest()
+                })
+            }
             addView(diagCheck)
         }
         val done = ActionButton(ctx, "Done", ButtonVariant.TONAL, size = ButtonSize.MEDIUM) {
