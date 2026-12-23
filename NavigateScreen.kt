@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.net.Uri
+import android.provider.Settings
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -104,6 +105,8 @@ class NavigateScreen(private val host: Host) : Screen {
     private val setupAction = bar.addAction("info", "Scooter display setup") { showSetup() }
     private var setupDone = DisplaySetup.isDone(ctx)
     private var setupSheet: BottomSheet? = null
+    private val troubleshootRow = ListItem(ctx, "Directions not showing?", "Quick checks", "info", IconView(ctx, "chevron_right")) { showTroubleshoot() }
+    private var troubleshootSheet: BottomSheet? = null
     /** Capabilities the display rows were last bound for. */
     private var shownCaps: Capabilities? = null
 
@@ -160,6 +163,7 @@ class NavigateScreen(private val host: Host) : Screen {
         setup.addView(scooterRow)
         setup.addView(displayRow)
         setup.addView(setupRow)
+        setup.addView(troubleshootRow)
         scaffold.page.add(setup, Spacing.SECTION)
         bindSetupDone()
 
@@ -296,6 +300,8 @@ class NavigateScreen(private val host: Host) : Screen {
         onHide()
         setupSheet?.dismiss()
         setupSheet = null
+        troubleshootSheet?.dismiss()
+        troubleshootSheet = null
         turnPop.cancel()
         tileLive.cancel()
         rangeChip.cancel()
@@ -341,6 +347,7 @@ class NavigateScreen(private val host: Host) : Screen {
         // The hero speaks for both (one TalkBack stop); fadeThrough resets the incoming view to AUTO.
         incoming.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         outgoing.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        troubleshootRow.visible(!route)
         if (!route) { lastTurn = null; fullRoad = null; spokenRoad = ""; thenTurn = null; rangeLevel = null; setPulse(false) }
     }
 
@@ -648,6 +655,112 @@ class NavigateScreen(private val host: Host) : Screen {
         setupDone = true
         DisplaySetup.markDone(ctx)
         bindSetupDone()
+    }
+
+    private fun showTroubleshoot() {
+        troubleshootSheet?.takeIf { it.isShowing }?.let { return }
+        val access = host.permission(AppPermission.NOTIFICATION_ACCESS)
+        val accessOk = access == PermissionState.GRANTED || access == PermissionState.NOT_NEEDED || NavBridge.listenerConnected
+        val accessAction = if (accessOk) null else ctx.tonalButton(if (access == PermissionState.BLOCKED) "App info" else "Allow") {
+            troubleshootSheet?.dismiss()
+            if (access == PermissionState.BLOCKED) host.openAppSettings() else host.requestPermission(AppPermission.NOTIFICATION_ACCESS)
+        }
+        val accessCheck = ListItem(
+            ctx,
+            "Notification access",
+            if (accessOk) "Enabled" else "Off — if greyed out, open App info ⋮ Allow restricted settings",
+            if (accessOk) "check_circle" else "notifications",
+            accessAction
+        ) {
+            if (!accessOk) {
+                troubleshootSheet?.dismiss()
+                if (access == PermissionState.BLOCKED) host.openAppSettings() else host.requestPermission(AppPermission.NOTIFICATION_ACCESS)
+            }
+        }
+
+        val mapsButton = ctx.tonalButton("Settings") {
+            troubleshootSheet?.dismiss()
+            openMapsNotifications()
+        }
+        val mapsCheck = ListItem(
+            ctx,
+            "Google Maps notifications",
+            "Must be On and not silenced",
+            "map",
+            mapsButton
+        ) {
+            troubleshootSheet?.dismiss()
+            openMapsNotifications()
+        }
+
+        val directionsOn = host.isEnabled(Feature.DIRECTIONS)
+        val connected = host.link.phase == LinkPhase.READY
+        val scooterSupporting = when {
+            !directionsOn -> "Off in Ruta"
+            !connected -> "Scooter offline — Navigation widget must be on"
+            else -> "On — Navigation widget must be on"
+        }
+        val scooterAction: View? = when {
+            !directionsOn -> ctx.tonalButton("Turn on") {
+                host.setEnabled(Feature.DIRECTIONS, true)
+                render(System.currentTimeMillis())
+                troubleshootSheet?.dismiss()
+            }
+            host.caps.displaySetupSteps.isNotEmpty() -> ctx.tonalButton("Setup") {
+                troubleshootSheet?.dismiss()
+                showSetup()
+            }
+            else -> null
+        }
+        val scooterCheck = ListItem(
+            ctx,
+            "Scooter display",
+            scooterSupporting,
+            if (directionsOn && connected) "check_circle" else "electric_moped",
+            scooterAction
+        )
+
+        val diagCheck = ListItem(
+            ctx,
+            "Diagnostics log",
+            "Check live Maps notifications and events",
+            "bug_report",
+            IconView(ctx, "chevron_right")
+        ) {
+            troubleshootSheet?.dismiss()
+            host.selectTab(Destination.MORE)
+        }
+
+        val list = ListGroup(ctx).apply {
+            addView(accessCheck)
+            addView(mapsCheck)
+            addView(scooterCheck)
+            addView(diagCheck)
+        }
+        val done = ActionButton(ctx, "Done", ButtonVariant.TONAL, size = ButtonSize.MEDIUM) {
+            troubleshootSheet?.dismiss()
+            troubleshootSheet = null
+        }
+        val content = ctx.column().apply {
+            addView(list, ctx.params())
+            addView(done, ctx.params(Spacing.XL))
+        }
+        troubleshootSheet = host.showSheet(content, "Quick checks")?.apply {
+            onDismiss = { if (troubleshootSheet === this) troubleshootSheet = null }
+        }
+    }
+
+    private fun openMapsNotifications() {
+        val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+            putExtra(Settings.EXTRA_APP_PACKAGE, MapsNavigationListener.MAPS)
+        }
+        val opened = try {
+            host.activity.startActivity(intent)
+            true
+        } catch (_: ActivityNotFoundException) {
+            false
+        }
+        if (!opened) host.openAppSettings()
     }
 
     // ------------------------------------------------------------------ actions
