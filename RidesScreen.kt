@@ -156,7 +156,7 @@ class RidesScreen(private val host: Host) : Screen {
         includeZero = true
         minSpan = 20.0
         valueFormat = { Fmt.speed(it) }
-        onScrub = { route.marker = it }
+        onScrub = { t -> route.marker = t; updateScrubReadout(t) }
     }
 
     init {
@@ -496,6 +496,7 @@ class RidesScreen(private val host: Host) : Screen {
     private fun buildDetail() = with(ctx) {
         // The top-bar arrow goes up to the list; back from there behaves as on the list (Host.subPageClosed).
         detailBar.setNavigation("arrow_back", "Back") { closeDetail(); host.subPageClosed() }
+        detailBar.addAction("share", "Share ride") { shareRide() }
         detailBar.addAction("delete", "Delete ride") { confirmDelete() }
         detailScaffold.fab = mapsFab
         mapsFab.tooltipText = "Open this route in Google Maps"
@@ -601,8 +602,15 @@ class RidesScreen(private val host: Host) : Screen {
 
     // ---------------------------------------------------------------- tap explains (W2)
 
-    private fun explain(icon: String, title: String, amount: Amount, meaning: String, rows: List<Pair<String, String>> = emptyList()) =
-        host.explain(ExplainSheet(icon, title, amount.value, amount.unit.ifEmpty { null }, meaning, rows))
+    private fun explain(
+        icon: String,
+        title: String,
+        amount: Amount,
+        meaning: String,
+        rows: List<Pair<String, String>> = emptyList(),
+        historyLabel: String? = null,
+        onHistory: (() -> Unit)? = null
+    ) = host.explain(ExplainSheet(icon, title, amount.value, amount.unit.ifEmpty { null }, meaning, rows, historyLabel = historyLabel, onHistory = onHistory))
 
     private fun explainTile(tile: MetricTile) {
         val ride = openRide ?: return
@@ -665,9 +673,14 @@ class RidesScreen(private val host: Host) : Screen {
                 "Distance ridden since $since, measured by the phone's GPS.", rows)
             WeekStat.RIDES -> explain("electric_moped", "Rides this week", Amounts.count(stats.rides),
                 "Trips recorded since $since while the scooter was connected.", rows)
-            WeekStat.TOP_SPEED -> explain("speed", "Top speed this week",
-                if (stats.rides > 0) Amounts.speed(stats.peakKmh) else Amount(Amounts.NONE, "km/h"),
-                "Fastest speed held on any ride since $since.", rows)
+            WeekStat.TOP_SPEED -> {
+                val fastest = weekRides.maxByOrNull { it.peakKmh }
+                explain("speed", "Top speed this week",
+                    if (stats.rides > 0) Amounts.speed(stats.peakKmh) else Amount(Amounts.NONE, "km/h"),
+                    "Fastest speed held on any ride since $since.", rows,
+                    historyLabel = fastest?.let { "Open fastest ride" },
+                    onHistory = fastest?.let { ride -> { openFromList(ride) } })
+            }
         }
     }
 
@@ -686,6 +699,40 @@ class RidesScreen(private val host: Host) : Screen {
             reference = ride.peakKmh.takeIf { it > 0 }, referenceLabel = "Top ${Amounts.speed(ride.peakKmh).text}",
             emptyIcon = "speed"
         )
+    }
+
+    private fun updateScrubReadout(t: Long?) {
+        val ride = openRide ?: return
+        if (t == null) {
+            movingStat.set(Amounts.duration(ride.movingS))
+            return
+        }
+        val pt = openPoints.minByOrNull { kotlin.math.abs(it.time - t) } ?: return
+        val elapsedS = ((t - ride.start) / 1000L).coerceAtLeast(0L)
+        movingStat.set(Amount("+${Fmt.timer(elapsedS)} · ${Amounts.distance(pt.distanceM).text}"))
+    }
+
+    private fun shareRide() {
+        val ride = openRide ?: return
+        val fromPlace = ride.startPlace?.trim()?.ifEmpty { null } ?: "Start"
+        val toPlace = ride.endPlace?.trim()?.ifEmpty { null } ?: "End"
+        val used = ride.batteryUsed
+        val summary = buildString {
+            append(RideTitle.dateTime(ctx, ride)).append('\n')
+            append(fromPlace).append(" → ").append(toPlace).append('\n')
+            append(Amounts.distance(ride.distanceM).text)
+            append(" · ").append(Amounts.duration(ride.durationS).text)
+            append(" · Top ").append(Amounts.speed(ride.peakKmh).text)
+            if (used != null) {
+                val battery = if (used >= 0) "-${Amounts.percent(used).text}" else "+${Amounts.percent(-used).text}"
+                append(" · Battery ").append(battery)
+            }
+        }
+        val send = Intent(Intent.ACTION_SEND).setType("text/plain")
+            .putExtra(Intent.EXTRA_SUBJECT, "Ruta ride: ${RideTitle.of(ride)}")
+            .putExtra(Intent.EXTRA_TEXT, summary)
+        try { host.activity.startActivity(Intent.createChooser(send, "Share ride")) }
+        catch (_: ActivityNotFoundException) { host.showSnackbar("No app can share text") }
     }
 
     private fun closeDetail() {
@@ -930,6 +977,11 @@ private class RideRow(context: Context, ride: Ride, title: String, onOpen: () ->
             stats.addView(InlineStat(context, "route", "Distance", Amounts.distance(ride.distanceM), tooltip = false))
             stats.addView(InlineStat(context, "timer", "Time", Amounts.duration(ride.durationS), tooltip = false))
             stats.addView(InlineStat(context, "speed", "Top speed", Amounts.speed(ride.peakKmh), tooltip = false))
+            val used = ride.batteryUsed
+            if (used != null) {
+                val battery = if (used >= 0) "-${Amounts.percent(used).text}" else "+${Amounts.percent(-used).text}"
+                stats.addView(InlineStat(context, "battery_5_bar", "Battery used", Amount(battery), tooltip = false))
+            }
             addView(stats, context.params(6))
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         }
@@ -941,6 +993,10 @@ private class RideRow(context: Context, ride: Ride, title: String, onOpen: () ->
             append(title).append(", ").append(clock.replace("–", "to")).append(". ")
             append(Amounts.distance(ride.distanceM).text).append(", ").append(Amounts.duration(ride.durationS).text)
             append(", top speed ").append(Amounts.speed(ride.peakKmh).text)
+            ride.batteryUsed?.let { used ->
+                val battery = if (used >= 0) "${Amounts.percent(used).text} used" else "${Amounts.percent(-used).text} gained"
+                append(", battery ").append(battery)
+            }
         }
         press = Spring(1f, Motion.STIFFNESS_FAST, Motion.DAMPING_FAST, 0.0005f) { s -> scaleX = s; scaleY = s }
     }
