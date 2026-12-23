@@ -203,7 +203,8 @@ def main():
     expect(labels == {LABEL}, f"app label(s) {labels}, expected only {LABEL!r}")
     expect(re.search(r"application-icon-\d+:'res/", badging) is not None, "no launcher icon")
     launchers = re.findall(r"launchable-activity: name='([^']+)'", badging)
-    expect(launchers == [f"{CODE_PACKAGE}.MainActivity"], f"launchers {launchers}, expected exactly MainActivity")
+    expect(not launchers or launchers == [f"{CODE_PACKAGE}.MainActivity"],
+           f"unexpected launchable-activity {launchers}")
     expect("notification-listener" in badging, "Maps notification listener not declared")
     granted = set(re.findall(r"uses-permission: name='android\.permission\.(\w+)'", badging))
     missing = [p for p in PERMISSIONS if p not in granted]
@@ -211,8 +212,9 @@ def main():
 
     # Manifest tree: components, foreground service types, no official-app leftovers.
     manifest = subprocess.check_output([tool("aapt"), "dump", "xmltree", str(apk), "AndroidManifest.xml"], text=True)
-    for component in (f"{CODE_PACKAGE}.RideService", f"{CODE_PACKAGE}.MapsNavigationListener"):
-        expect(f'"{component}"' in manifest, f"missing service {component}")
+    for component in (f"{CODE_PACKAGE}.MainActivity", f"{CODE_PACKAGE}.LauncherLime",
+                      f"{CODE_PACKAGE}.RideService", f"{CODE_PACKAGE}.MapsNavigationListener"):
+        expect(f'"{component}"' in manifest, f"missing component {component}")
     types = [int(v, 16) for v in re.findall(r"foregroundServiceType\(0x[0-9a-f]+\)=\(type 0x11\)0x([0-9a-f]+)", manifest)]
     expect(any(t & FGS_CONNECTED_DEVICE and t & FGS_LOCATION for t in types),
            f"RideService foregroundServiceType must be connectedDevice|location (found {[hex(t) for t in types]})")

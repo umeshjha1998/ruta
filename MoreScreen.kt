@@ -1,6 +1,8 @@
 package dev.codesurgen.ruta
 
+import android.content.ComponentName
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -12,10 +14,12 @@ import android.text.TextWatcher
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.View
+import android.view.ViewOutlineProvider
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import kotlinx.coroutines.Dispatchers
@@ -66,6 +70,19 @@ class MoreScreen(private val host: Host) : Screen {
             1 to "BMS", 2 to "Dynamics", 3 to "Static", 4 to "EV faults", 5 to "MCU", 6 to "Temperature",
             7 to "NMEA", 8 to "IMU", 9 to "Alerts", 10 to "Network", 11 to "ECU", 12 to "ICE faults", 13 to "Status"
         )
+    }
+
+    private enum class IconVariant(
+        val label: String,
+        val subtitle: String,
+        val alias: String,
+        val bgColor: Int,
+        val foreground: String
+    ) {
+        LIME("Ruta Lime", "Scalloped lime badge · Moped", "dev.codesurgen.ruta.LauncherLime", 0xFF0E1A12.toInt(), "ic_launcher_foreground"),
+        COBALT("Electric Cobalt", "Cobalt ring · Moped", "dev.codesurgen.ruta.LauncherCobalt", 0xFF0A1929.toInt(), "ic_launcher_cobalt_foreground"),
+        AMBER("Sunset Amber", "Warm gold squircle · Two-wheeler", "dev.codesurgen.ruta.LauncherAmber", 0xFF231508.toInt(), "ic_launcher_amber_foreground"),
+        MONO("Stealth Mono", "Charcoal scalloped · Nav arrow", "dev.codesurgen.ruta.LauncherMono", 0xFF121312.toInt(), "ic_launcher_mono_foreground")
     }
 
     private val ctx = host.context
@@ -149,6 +166,10 @@ class MoreScreen(private val host: Host) : Screen {
     /** One non-affiliation line per shown or saved brand; follows Experimental and the saved list (renderAbout). */
     private val notAffiliatedText = ctx.textView("", Typography.bodySmall, Theme.onSurfaceVariant)
 
+    private val iconRow = ListItem(ctx, "App icon", currentIconVariant().label, "electric_moped", IconView(ctx, "chevron_right")) { openIconPicker() }.apply {
+        tooltipText = "Choose a launcher icon style"
+    }
+
     init {
         val page = main.page
 
@@ -161,6 +182,9 @@ class MoreScreen(private val host: Host) : Screen {
         val features = ListGroup(ctx)
         featureRows.values.forEach { features.addView(it) }
         page.add(features, 0)
+
+        addSection("Appearance")
+        page.add(ListGroup(ctx).apply { addView(iconRow) }, 0)
 
         addSection("Alerts")
         val alerts = ListGroup(ctx)
@@ -978,6 +1002,99 @@ class MoreScreen(private val host: Host) : Screen {
             // Newest first, so the latest events are at the top of the card.
             logText.show(if (lines.isEmpty()) "No log lines yet" else lines.takeLast(LOG_LINES).asReversed().joinToString("\n"))
         }
+    }
+
+    // ------------------------------------------------------------------ app icon
+
+    private fun currentIconVariant(): IconVariant {
+        val pm = ctx.packageManager
+        for (variant in IconVariant.entries) {
+            if (pm.getComponentEnabledSetting(ComponentName(ctx, variant.alias)) == PackageManager.COMPONENT_ENABLED_STATE_ENABLED) {
+                return variant
+            }
+        }
+        return IconVariant.LIME
+    }
+
+    private fun selectIconVariant(target: IconVariant) {
+        val current = currentIconVariant()
+        if (target == current) {
+            dismissSheet()
+            return
+        }
+        val pm = ctx.packageManager
+        pm.setComponentEnabledSetting(
+            ComponentName(ctx, target.alias),
+            PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+            PackageManager.DONT_KILL_APP
+        )
+        for (variant in IconVariant.entries) {
+            if (variant != target) {
+                pm.setComponentEnabledSetting(
+                    ComponentName(ctx, variant.alias),
+                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                    PackageManager.DONT_KILL_APP
+                )
+            }
+        }
+        iconRow.setSupporting(target.label)
+        main.haptic(HapticFeedbackConstants.CONFIRM)
+        dismissSheet()
+        host.showSnackbar("App icon set to ${target.label}")
+    }
+
+    private fun openIconPicker() {
+        val current = currentIconVariant()
+        val group = ListGroup(ctx)
+        for (variant in IconVariant.entries) {
+            val selected = variant == current
+            val preview = FrameLayout(ctx).apply {
+                background = GradientDrawable().apply {
+                    setColor(variant.bgColor)
+                    cornerRadius = ctx.dp(12).toFloat()
+                }
+                clipToOutline = true
+                outlineProvider = ViewOutlineProvider.BACKGROUND
+                val resId = ctx.resources.getIdentifier(variant.foreground, "drawable", ctx.packageName)
+                addView(ImageView(ctx).apply {
+                    if (resId != 0) setImageResource(resId)
+                    scaleType = ImageView.ScaleType.CENTER_INSIDE
+                    scaleX = 1.4f
+                    scaleY = 1.4f
+                }, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+            }
+            val labels = ctx.column().apply {
+                addView(ctx.singleLine(variant.label, Typography.titleMedium, Theme.onSurface), ctx.params())
+                addView(ctx.singleLine(variant.subtitle, Typography.bodySmall, Theme.onSurfaceVariant), ctx.params())
+            }
+            val row = ctx.row().apply {
+                gravity = Gravity.CENTER_VERTICAL
+                minimumHeight = ctx.dp(68)
+                setPaddingRelative(ctx.dp(Spacing.L), ctx.dp(Spacing.M), ctx.dp(Spacing.L), ctx.dp(Spacing.M))
+                isClickable = true
+                isFocusable = true
+                foreground = android.graphics.drawable.RippleDrawable(
+                    android.content.res.ColorStateList.valueOf(Theme.primaryContainer),
+                    null,
+                    GradientDrawable().apply { setColor(0xFFFFFFFF.toInt()) }
+                )
+                addView(preview, LinearLayout.LayoutParams(ctx.dp(44), ctx.dp(44)).apply { marginEnd = ctx.dp(Spacing.L) })
+                addView(labels, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                if (selected) {
+                    addView(IconView(ctx, "check_circle", tint = Theme.primary), LinearLayout.LayoutParams(ctx.dp(24), ctx.dp(24)).apply {
+                        marginStart = ctx.dp(Spacing.M)
+                    })
+                }
+                setOnClickListener { selectIconVariant(variant) }
+            }
+            group.addView(row)
+        }
+        val done = ActionButton(ctx, "Done", ButtonVariant.TONAL, size = ButtonSize.MEDIUM) { dismissSheet() }
+        val content = ctx.column().apply {
+            addView(group, ctx.params())
+            addView(done, ctx.params(Spacing.XL))
+        }
+        present(content, "App icon")
     }
 
     // ------------------------------------------------------------------ sheets and fields
