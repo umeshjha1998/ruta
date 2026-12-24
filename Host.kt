@@ -414,4 +414,10 @@ interface Host {
 
     /** Exports battery history, rides and charging sessions as one CSV (file picker). */
     fun exportCsv() {}
+
+    /** Exports saved scooter connections as JSON (file picker). */
+    fun exportScooters() {}
+
+    /** Imports scooter connections from JSON (file picker) and sets the imported scooter active. */
+    fun importScooters() {}
 }

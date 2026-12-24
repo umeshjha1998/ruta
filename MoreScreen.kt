@@ -102,6 +102,7 @@ class MoreScreen(private val host: Host) : Screen {
     private val scooterGroup = ListGroup(ctx)
     private val scooterRows = LinkedHashMap<String, ScooterRow>()
     private val addRow = ListItem(ctx, "Add scooter", null, "add", IconView(ctx, "chevron_right")) { addScooter() }
+    private val transferRow = ListItem(ctx, "Export or import", "Transfer connection JSON", "share", IconView(ctx, "chevron_right")) { openTransferSheet() }
     private var activeMac: String? = null
     private val scootersChanged: () -> Unit = { Ui.post { if (!disposed) reloadScooters() } } // after the host reloaded its list
     /** Demo mode started, switched or ended (main thread): Diagnostics' switch follows it. */
@@ -175,7 +176,9 @@ class MoreScreen(private val host: Host) : Screen {
 
         addSection("Scooters", first = true)
         addRow.tooltipText = "Add another scooter"
+        transferRow.tooltipText = "Move your scooter connection and PIN to another phone"
         scooterGroup.addView(addRow)
+        scooterGroup.addView(transferRow)
         page.add(scooterGroup, 0)
 
         addSection("Features")
@@ -1095,6 +1098,49 @@ class MoreScreen(private val host: Host) : Screen {
             addView(done, ctx.params(Spacing.XL))
         }
         present(content, "App icon")
+    }
+
+    // ------------------------------------------------------------------ transfer connection
+
+    private fun openTransferSheet() {
+        val hasScooter = host.savedScooters.isNotEmpty()
+        val exportItem = ListItem(
+            ctx,
+            "Export connection",
+            if (hasScooter) "Save scooter details and PIN to a JSON file" else "Add a scooter first",
+            "share",
+            IconView(ctx, "chevron_right")
+        ) {
+            dismissSheet()
+            host.exportScooters()
+        }.apply {
+            isEnabled = hasScooter
+            alpha = if (hasScooter) 1f else DISABLED_ALPHA
+        }
+        val importItem = ListItem(
+            ctx,
+            "Import connection",
+            "Load a JSON file and make it the active scooter",
+            "download",
+            IconView(ctx, "chevron_right")
+        ) {
+            dismissSheet()
+            host.importScooters()
+        }
+        val group = ListGroup(ctx).apply {
+            addView(exportItem)
+            addView(importItem)
+        }
+        val note = ctx.textView(
+            "Only one phone can connect to the scooter at a time. Disconnect on your old phone before connecting on a new one, and keep exported files private if they include a PIN.",
+            Typography.bodySmall,
+            Theme.onSurfaceVariant
+        ).apply { setPadding(ctx.dp(Spacing.S), 0, ctx.dp(Spacing.S), 0) }
+        val content = ctx.column().apply {
+            addView(group, ctx.params())
+            addView(note, ctx.params(Spacing.L))
+        }
+        present(content, "Export or import")
     }
 
     // ------------------------------------------------------------------ sheets and fields

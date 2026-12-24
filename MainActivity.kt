@@ -102,6 +102,8 @@ private const val REQUEST_PHONE = 44
 private const val REQUEST_ANSWER = 45
 private const val REQUEST_NOTIFICATIONS = 46
 private const val REQUEST_EXPORT = 71
+private const val REQUEST_EXPORT_SCOOTERS = 72
+private const val REQUEST_IMPORT_SCOOTERS = 73
 
 private val LOCATION = arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
 private val PHONE_INFO = arrayOf(Manifest.permission.READ_PHONE_STATE, Manifest.permission.READ_CALL_LOG, Manifest.permission.READ_CONTACTS)
@@ -1946,22 +1948,92 @@ class MainActivity : Activity(), Host {
         } catch (_: ActivityNotFoundException) { showSnackbar("No file picker on this phone") }
     }
 
+    @Suppress("DEPRECATION")
+    override fun exportScooters() {
+        if (demoBlocks()) return
+        if (saved.isEmpty()) { showSnackbar("No saved scooter to export"); return }
+        val name = "ruta-scooters-" + SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date()) + ".json"
+        try {
+            startActivityForResult(
+                Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("application/json").putExtra(Intent.EXTRA_TITLE, name), REQUEST_EXPORT_SCOOTERS
+            )
+        } catch (_: ActivityNotFoundException) { showSnackbar("No file picker on this phone") }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun importScooters() {
+        if (demoBlocks()) return
+        try {
+            startActivityForResult(
+                Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("*/*")
+                    .putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/json", "text/plain", "application/octet-stream")),
+                REQUEST_IMPORT_SCOOTERS
+            )
+        } catch (_: ActivityNotFoundException) { showSnackbar("No file picker on this phone") }
+    }
+
     @Suppress("OVERRIDE_DEPRECATION", "DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != REQUEST_EXPORT || resultCode != RESULT_OK) return
+        if (resultCode != RESULT_OK) return
         val uri = data?.data ?: return
-        // Demo mode started or ended while the file picker was open: the file name no longer matches.
-        if (exportDemo != Demo.active) { showSnackbar("Export cancelled"); return }
-        val source = dataStore()
-        ui.launch {
-            try {
-                withContext(io) { source.exportCsv(contentResolver.openOutputStream(uri) ?: error("No output stream")) }
-                showSnackbar("Exported")
-            } catch (cancelled: CancellationException) { throw cancelled }
-            catch (e: Exception) {
-                appendLog("CSV export failed: ${e.javaClass.simpleName}")
-                showSnackbar("Export failed", "Retry") { exportCsv() }
+        when (requestCode) {
+            REQUEST_EXPORT -> {
+                // Demo mode started or ended while the file picker was open: the file name no longer matches.
+                if (exportDemo != Demo.active) { showSnackbar("Export cancelled"); return }
+                val source = dataStore()
+                ui.launch {
+                    try {
+                        withContext(io) { source.exportCsv(contentResolver.openOutputStream(uri) ?: error("No output stream")) }
+                        showSnackbar("Exported")
+                    } catch (cancelled: CancellationException) { throw cancelled }
+                    catch (e: Exception) {
+                        appendLog("CSV export failed: ${e.javaClass.simpleName}")
+                        showSnackbar("Export failed", "Retry") { exportCsv() }
+                    }
+                }
+            }
+            REQUEST_EXPORT_SCOOTERS -> {
+                ui.launch {
+                    try {
+                        val json = withContext(io) { Scooters.exportJson(this@MainActivity) }
+                        withContext(io) {
+                            (contentResolver.openOutputStream(uri) ?: error("No output stream")).bufferedWriter().use { it.write(json) }
+                        }
+                        showSnackbar("Scooter connection exported")
+                    } catch (cancelled: CancellationException) { throw cancelled }
+                    catch (e: Exception) {
+                        appendLog("Scooter export failed: ${e.javaClass.simpleName}")
+                        showSnackbar("Export failed", "Retry") { exportScooters() }
+                    }
+                }
+            }
+            REQUEST_IMPORT_SCOOTERS -> {
+                ui.launch {
+                    try {
+                        val text = withContext(io) {
+                            (contentResolver.openInputStream(uri) ?: error("No input stream")).bufferedReader().use { it.readText() }
+                        }
+                        val result = withContext(io) { Scooters.importJson(this@MainActivity, text) }
+                        if ((current.phase != LinkPhase.IDLE || current.reconnecting) && dataMac?.equals(result.activeMac, ignoreCase = true) != true) {
+                            current.disconnect(showStatus = false)
+                        }
+                        if (dataMac?.equals(result.activeMac, ignoreCase = true) != true) {
+                            analytics.clear(); vehicleState = null; tcu = null; lastReadingAt = 0; dataMac = null
+                            prefs.edit().remove(DATA_MAC).apply()
+                        }
+                        reloadSaved()
+                        select(result.activeMac, connecting = false)
+                        val label = if (result.count == 1) "Imported ${result.activeName}" else "Imported ${result.count} scooters · ${result.activeName} active"
+                        showSnackbar(label, "Connect") { connect(result.activeMac) }
+                    } catch (cancelled: CancellationException) { throw cancelled }
+                    catch (e: Exception) {
+                        appendLog("Scooter import failed: ${e.javaClass.simpleName}")
+                        showSnackbar("Couldn't import scooter file", "Retry") { importScooters() }
+                    }
+                }
             }
         }
     }
