@@ -2578,9 +2578,9 @@ class MainActivity : androidx.activity.ComponentActivity(), Host {
         RutaThemeState.brand = brand
         val spec = BrandThemeRegistry.resolve(connected, brand)
         Theme.applyPalette(resolvePaletteForContext(this, spec, isDark), dynamic = Build.VERSION.SDK_INT >= 31)
-        if (Build.VERSION.SDK_INT >= 30) {
+        if (Build.VERSION.SDK_INT >= 30 && window.peekDecorView() != null) {
             val lightMask = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
-            window.insetsController?.setSystemBarsAppearance(if (isDark) 0 else lightMask, lightMask)
+            runCatching { window.insetsController?.setSystemBarsAppearance(if (isDark) 0 else lightMask, lightMask) }
         }
     }
 
