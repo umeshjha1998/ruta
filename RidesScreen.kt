@@ -62,7 +62,28 @@ class RidesScreen(private val host: Host) : Screen {
     private val ctx: Context = host.context
     private val scope = Ui.scope()
     private val root = FrameLayout(ctx)
-    override val view: View = root
+    private val uiState = androidx.compose.runtime.mutableStateOf(RidesUiState())
+    private var composeDetailOpen = false
+    private var composeDayGroups: List<RidesDayGroup> = emptyList()
+    private var composeHasOlder = false
+    private var composeScrubTime: Long? = null
+    private var composeScrubLabel: String = ""
+    private var composeError = false
+    private var composeBoundChartRideId: Long = -1L
+    private val composeView = androidx.compose.ui.platform.ComposeView(ctx).apply {
+        layoutParams = FrameLayout.LayoutParams(MATCH, MATCH)
+        setViewCompositionStrategy(androidx.compose.ui.platform.ViewCompositionStrategy.DisposeOnDetachedFromWindow)
+        setContent {
+            RutaTheme(
+                connected = RutaThemeState.connected,
+                brand = RutaThemeState.brand,
+                themeMode = RutaThemeState.mode
+            ) {
+                RidesScreenUi(uiState.value, ridesCallbacks())
+            }
+        }
+    }
+    override val view: View = composeView
     private val listener: () -> Unit = { onLiveChanged() }
 
     // ---------------------------------------------------------------- list
@@ -187,6 +208,7 @@ class RidesScreen(private val host: Host) : Screen {
     override fun render(now: Long) {
         renderLive(now)
         connectButton.visible(host.linkPhase == LinkPhase.IDLE)
+        syncComposeState()
     }
 
     /**
@@ -194,9 +216,132 @@ class RidesScreen(private val host: Host) : Screen {
      * business: its jump returns there after this, and a navigation-bar tap in between clears it.
      */
     override fun onBack(): Boolean {
-        if (detailGate.visibility != View.VISIBLE) return false
+        if (!composeDetailOpen) return false
         closeDetail()
+        host.subPageClosed()
         return true
+    }
+
+    private fun ridesCallbacks(): RidesCallbacks = RidesCallbacks(
+        onFixHint = { fixHint() },
+        onWeekDistance = { explainWeek(WeekStat.DISTANCE) },
+        onWeekCount = { explainWeek(WeekStat.RIDES) },
+        onWeekTop = { explainWeek(WeekStat.TOP_SPEED) },
+        onOpenRide = { ride -> openFromList(ride) },
+        onShowOlder = { limit += PAGE; loadList() },
+        onRetry = { loadList() },
+        onConnect = { host.connect() },
+        onCloseDetail = { closeDetail(); host.subPageClosed() },
+        onShareRide = { shareRide() },
+        onDeleteRide = { confirmDelete() },
+        onOpenMaps = { openInMaps() },
+        onTileClick = { idx ->
+            when (idx) {
+                0 -> explainTile(tileDistance)
+                1 -> explainTile(tileDuration)
+                2 -> explainTile(tilePeak)
+                3 -> explainTile(tileAverage)
+                4 -> explainTile(tileUsed)
+                5 -> explainTile(tileEfficiency)
+            }
+        },
+        onBindSpeedChart = { chart ->
+            val ride = openRide
+            val pts = openPoints
+            if (ride != null && pts.size >= 2 && composeBoundChartRideId != ride.id) {
+                composeBoundChartRideId = ride.id
+                val first = pts.first().time
+                val end = pts.last().time + 1
+                val buckets = (pts.size / 2).coerceIn(2, SPEED_BUCKETS)
+                chart.axis = ElapsedAxis(ctx, first)
+                chart.onScrub = { t ->
+                    composeScrubTime = t
+                    updateScrubReadout(t)
+                    syncComposeState()
+                }
+                chart.setData(
+                    listOf(ChartSeries("Speed", Theme.chart1, RideMath.speedSeries(pts, buckets), area = true, strokeDp = 3f)),
+                    first, end, RideMath.bucketWidth(first, end, buckets),
+                    emptyText = "No speed data",
+                    reference = ride.peakKmh.takeIf { it > 0 },
+                    referenceLabel = "Top ${Amounts.speed(ride.peakKmh).text}",
+                    emptyIcon = "speed"
+                )
+            } else if (ride != null && listLoaded && detailJob?.isActive != true && pts.size < 2) {
+                chart.showEmpty("No speed data", "speed")
+            }
+        }
+    )
+
+    private fun syncComposeState() {
+        val hintTitle = when (hint) {
+            Hint.PERMISSION -> "Location permission"
+            Hint.LOCATION_OFF -> "Location is off"
+            null -> null
+        }
+        val hintBtn = when (hint) {
+            Hint.PERMISSION -> "Allow"
+            Hint.LOCATION_OFF -> "Settings"
+            null -> null
+        }
+        val weekStats = RideMath.stats(weekRides)
+        val weekDist = Amounts.distance(weekStats.distanceM)
+        val open = openRide
+        val detailState = if (composeDetailOpen && open != null) {
+            val fromPlace = open.startPlace?.trim()?.ifEmpty { null } ?: "Start"
+            val toPlace = open.endPlace?.trim()?.ifEmpty { null } ?: "End"
+            val used = open.batteryUsed
+            val usedAmt = when {
+                used == null -> Amount(Amounts.NONE)
+                used >= 0 -> Amounts.percent(used)
+                else -> Amounts.percent(-used).let { Amount("+${it.value}", it.unit) }
+            }
+            val dist = Amounts.distance(open.distanceM)
+            val dur = Amounts.duration(open.durationS)
+            val peak = Amounts.speed(open.peakKmh)
+            val avg = Amounts.speed(open.avgKmh)
+            val eff = Amounts.efficiency(open.kmPerPercent)
+            RideDetailUiState(
+                ride = open,
+                dateTitle = RideTitle.dateTime(ctx, open),
+                timeSubtitle = "${Fmt.clock(ctx, open.start)} – ${Fmt.clock(ctx, open.end)}",
+                fromPlace = fromPlace,
+                fromTime = Fmt.clock(ctx, open.start),
+                toPlace = toPlace,
+                toTime = Fmt.clock(ctx, open.end),
+                points = openPoints,
+                hasCoords = openPoints.size >= 2 || hasCoordinates(open),
+                distanceVal = dist.value, distanceUnit = dist.unit.ifEmpty { null },
+                durationVal = dur.value, durationUnit = dur.unit.ifEmpty { null },
+                peakVal = peak.value, peakUnit = peak.unit.ifEmpty { null },
+                avgVal = avg.value, avgUnit = avg.unit.ifEmpty { null },
+                usedVal = usedAmt.value, usedUnit = usedAmt.unit.ifEmpty { null },
+                effVal = eff.value, effUnit = eff.unit.ifEmpty { null },
+                scrubLabel = composeScrubLabel.ifEmpty { Amounts.duration(open.movingS).text },
+                scrubTimestamp = composeScrubTime
+            )
+        } else null
+
+        uiState.value = RidesUiState(
+            detailOpen = composeDetailOpen,
+            hintTitle = hintTitle,
+            hintActionLabel = hintBtn,
+            liveRide = host.ride,
+            weekDistanceVal = weekDist.value,
+            weekDistanceUnit = weekDist.unit,
+            weekCountVal = weekStats.rides.toString(),
+            weekCountUnit = if (weekStats.rides == 1) "ride" else "rides",
+            weekTopVal = if (weekStats.rides > 0) Amounts.speed(weekStats.peakKmh).value else Amounts.NONE,
+            weekTopUnit = "km/h",
+            showWeek = composeDayGroups.isNotEmpty(),
+            loading = !listLoaded,
+            error = composeError,
+            empty = listLoaded && composeDayGroups.isEmpty(),
+            canConnect = host.linkPhase == LinkPhase.IDLE,
+            hasOlder = composeHasOlder,
+            dayGroups = composeDayGroups,
+            detail = detailState
+        )
     }
 
     override fun dispose() {
@@ -321,17 +466,20 @@ class RidesScreen(private val host: Host) : Screen {
     private fun showList(rides: List<Ride>?, thisWeek: List<Ride>?, week: Long, count: Int, store: TelemetryStore): Unit = with(ctx) {
         skeleton.visible(false)
         if (rides == null) {
-            // Keep what is already shown; only an empty screen turns into the error state.
+            composeError = !listLoaded
             if (!listLoaded) errorView.visible(true) else host.showSnackbar("Couldn't refresh rides")
+            syncComposeState()
             return
         }
+        composeError = false
         listLoaded = true
         loadedDemo = store.isDemo
         errorView.visible(false)
         list.removeAllViews()
         rows.clear()
         thumbJob?.cancel() // Its tracks belong to the rows just removed.
-        olderButton.visible(rides.size > count)
+        composeHasOlder = rides.size > count
+        olderButton.visible(composeHasOlder)
         val shownRides = rides.take(count)
         emptyView.visible(shownRides.isEmpty() && !host.ride.riding)
         connectButton.visible(host.linkPhase == LinkPhase.IDLE)
@@ -345,7 +493,11 @@ class RidesScreen(private val host: Host) : Screen {
             weekCount.setValue(stats.rides.toString(), if (stats.rides == 1) "ride" else "rides")
             weekTop.setValue(if (stats.rides > 0) Amounts.speed(stats.peakKmh).value else Amounts.NONE, "km/h")
         }
-        if (shownRides.isEmpty()) return
+        if (shownRides.isEmpty()) {
+            composeDayGroups = emptyList()
+            syncComposeState()
+            return
+        }
         val animate = animateNextList && Motion.enabled()
         animateNextList = false
         val entering = ArrayList<View>()
@@ -360,11 +512,12 @@ class RidesScreen(private val host: Host) : Screen {
         val today = dayStart(now)
         val yesterday = dayStart(today - 1)
         var first = true
+        val builtGroups = ArrayList<RidesDayGroup>()
         for ((day, dayRides) in shownRides.groupBy { dayStart(it.start) }) {
             val title = when (day) { today -> "Today"; yesterday -> "Yesterday"; else -> Fmt.date(day) }
+            val total = Amounts.distance(dayRides.sumOf { it.distanceM }).text
             val header = row().apply {
                 addView(sectionHeader(title), weighted())
-                val total = Amounts.distance(dayRides.sumOf { it.distanceM }).text
                 addView(singleLine(total, Typography.labelLarge, Theme.onSurfaceVariant).tabular().apply {
                     setPadding(0, 0, dp(Spacing.L), 0)
                     contentDescription = "$title, ${dayRides.size} ${if (dayRides.size == 1) "ride" else "rides"}, $total"
@@ -373,16 +526,34 @@ class RidesScreen(private val host: Host) : Screen {
             list.addView(header, params(if (first) 0 else Spacing.L))
             entering += header
             val group = ListGroup(this)
+            val rowUis = ArrayList<RideRowUi>(dayRides.size)
             for (ride in dayRides) {
-                val row = RideRow(this, ride, RideTitle.of(ride)) { openFromList(ride) }
-                RouteThumbs.get(store.isDemo, ride.id)?.let { row.thumbnail.setTrack(it, ride) }
+                val rideTitle = RideTitle.of(ride)
+                val row = RideRow(this, ride, rideTitle) { openFromList(ride) }
+                val cachedThumb = RouteThumbs.get(store.isDemo, ride.id)
+                cachedThumb?.let { row.thumbnail.setTrack(it, ride) }
                 rows[ride.id] = row
                 group.addView(row)
                 entering += row
+                val clock = "${Fmt.clock(this, ride.start)} – ${Fmt.clock(this, ride.end)}"
+                val used = ride.batteryUsed
+                val statsLine = buildString {
+                    append(Amounts.distance(ride.distanceM).text)
+                    append(" · ").append(Amounts.duration(ride.durationS).text)
+                    append(" · ").append(Amounts.speed(ride.peakKmh).text)
+                    if (used != null) {
+                        val b = if (used >= 0) "-${Amounts.percent(used).text}" else "+${Amounts.percent(-used).text}"
+                        append(" · ").append(b)
+                    }
+                }
+                rowUis += RideRowUi(ride, rideTitle, clock, statsLine, cachedThumb)
             }
+            builtGroups += RidesDayGroup(title, total, rowUis)
             list.addView(group, params(Spacing.XS))
             first = false
         }
+        composeDayGroups = builtGroups
+        syncComposeState()
         if (animate) stagger(entering)
         loadThumbs(shownRides, store)
     }
@@ -413,6 +584,13 @@ class RidesScreen(private val host: Host) : Screen {
                 catch (_: Exception) { continue }
                 RouteThumbs.put(demo, ride.id, points)
                 rows[ride.id]?.thumbnail?.setTrack(points, ride)
+                composeDayGroups = composeDayGroups.map { grp ->
+                    if (grp.items.none { it.ride.id == ride.id }) grp
+                    else grp.copy(items = grp.items.map { r ->
+                        if (r.ride.id == ride.id) r.copy(track = points) else r
+                    })
+                }
+                syncComposeState()
             }
         }
     }
@@ -538,6 +716,9 @@ class RidesScreen(private val host: Host) : Screen {
         deleteSheet?.dismiss()
         openRide = ride
         openPoints = emptyList()
+        composeBoundChartRideId = -1L
+        composeScrubTime = null
+        composeScrubLabel = ""
         fillDetail(ride)
         speedChart.showLoading()
         val store = host.store
@@ -555,6 +736,7 @@ class RidesScreen(private val host: Host) : Screen {
                 route.showMessage("No route")
                 speedChart.showEmpty("No speed data", "speed")
                 host.showSnackbar("Couldn't load this ride's route")
+                syncComposeState()
                 return@launch
             }
             openPoints = points
@@ -562,10 +744,13 @@ class RidesScreen(private val host: Host) : Screen {
             route.tooltipText = if (route.estimated) "Only the start and end were recorded" else null
             mapsFab.visible(points.size >= 2 || hasCoordinates(ride))
             showSpeed(ride, points)
+            syncComposeState()
         }
     }
 
     private fun showDetail() {
+        composeDetailOpen = true
+        syncComposeState()
         if (detailGate.visibility == View.VISIBLE) return
         Motion.fadeThrough(listGate, detailGate)
         // The second tap of a double tap (100-300 ms later) must not land on whatever is now under the finger.
@@ -703,13 +888,19 @@ class RidesScreen(private val host: Host) : Screen {
 
     private fun updateScrubReadout(t: Long?) {
         val ride = openRide ?: return
+        composeScrubTime = t
         if (t == null) {
             movingStat.set(Amounts.duration(ride.movingS))
+            composeScrubLabel = ""
+            syncComposeState()
             return
         }
         val pt = openPoints.minByOrNull { kotlin.math.abs(it.time - t) } ?: return
         val elapsedS = ((t - ride.start) / 1000L).coerceAtLeast(0L)
-        movingStat.set(Amount("+${Fmt.timer(elapsedS)} · ${Amounts.distance(pt.distanceM).text}"))
+        val label = "+${Fmt.timer(elapsedS)} · ${Amounts.distance(pt.distanceM).text}"
+        movingStat.set(Amount(label))
+        composeScrubLabel = label
+        syncComposeState()
     }
 
     private fun shareRide() {
@@ -743,6 +934,10 @@ class RidesScreen(private val host: Host) : Screen {
         openRide = null
         openPoints = emptyList()
         route.marker = null
+        composeDetailOpen = false
+        composeScrubTime = null
+        composeScrubLabel = ""
+        syncComposeState()
         if (detailGate.visibility == View.VISIBLE) {
             Motion.fadeThrough(detailGate, listGate)
             listGate.open(ClickGuard.WINDOW_MS) // A double tap on back must not open a ride from the list.

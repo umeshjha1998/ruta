@@ -53,7 +53,22 @@ class HomeScreen(private val host: Host) : Screen {
     private val bar = TopAppBar(ctx)
     private val chip = ConnectionChip(ctx) { openScooterSheet() }
     private val scaffold = Scaffold(ctx, bar)
-    override val view: View = scaffold
+    private val uiState = androidx.compose.runtime.mutableStateOf(HomeUiState())
+    private var sweepCounter = 0
+    private val composeView = androidx.compose.ui.platform.ComposeView(ctx).apply {
+        layoutParams = android.view.ViewGroup.LayoutParams(MATCH, MATCH)
+        setViewCompositionStrategy(androidx.compose.ui.platform.ViewCompositionStrategy.DisposeOnDetachedFromWindow)
+        setContent {
+            RutaTheme(
+                connected = RutaThemeState.connected,
+                brand = RutaThemeState.brand,
+                themeMode = RutaThemeState.mode
+            ) {
+                HomeScreenUi(uiState.value, homeCallbacks())
+            }
+        }
+    }
+    override val view: View = composeView
     private val page = scaffold.page
 
     // Call banner
@@ -371,7 +386,10 @@ class HomeScreen(private val host: Host) : Screen {
     }
 
     /** The cluster's ignition sweep (e.g. when onboarding lands on Home). */
-    fun ignitionSweep() = cluster.sweep()
+    fun ignitionSweep() {
+        sweepCounter++
+        cluster.sweep()
+    }
 
     // ------------------------------------------------------------------ render
 
@@ -397,9 +415,201 @@ class HomeScreen(private val host: Host) : Screen {
         // reconnect (e.g. a Bluetooth drop mid-ride), never while riding or moving.
         if (link.phase != LinkPhase.READY && link.reconnecting) sawReconnect = true
         if (link.phase == LinkPhase.READY && lastPhase != null && lastPhase != LinkPhase.READY &&
-            !sawReconnect && !ride.riding && !cluster.moving) cluster.sweep()
+            !sawReconnect && !ride.riding && !cluster.moving) {
+            sweepCounter++
+            cluster.sweep()
+        }
         if (link.phase == LinkPhase.READY || (link.phase == LinkPhase.IDLE && !link.reconnecting)) sawReconnect = false
         lastPhase = link.phase
+        syncComposeState(now, link, battery, ride)
+    }
+
+    private fun homeCallbacks(): HomeCallbacks = HomeCallbacks(
+        onDemoChip = { Demo.onChip?.invoke() },
+        onScooterSheet = { openScooterSheet() },
+        onAnswerCall = { answerCall() },
+        onEndCall = { endCall() },
+        onOpenNavigate = { host.selectTab(Destination.NAVIGATE) },
+        onExplainBattery = { explainBattery() },
+        onExplainPack1 = { explainPack(1) },
+        onExplainPack2 = { explainPack(2) },
+        onWarning = { onWarning() },
+        onExplainLive = { explainLive() },
+        onExplainParked = { explainParked() },
+        onWalkParked = { parked?.let { walkTo(it, composeView) } },
+        onExplainHealth = { explainHealth() },
+        onExplainTempOrOdo = { if (tempIsOdometer) explainOdometer() else explainTemperature() },
+        onExplainToday = { explainToday() },
+        onExplainFourth = { if (fourthIsEta == true) explainFullIn() else explainEfficiency() },
+        onExplainIgnition = { explainIgnition() },
+        onExplainLock = { explainLock() },
+        onExplainImmobilised = { explainImmobilised() },
+        onExplainSpeedLimit = { explainSpeedLimit() },
+        onMediaAction = { index -> onMedia(index) },
+        onOpenLastRide = { host.lastRide?.let { host.openRide(it.id) } },
+        onConnect = { onFab() }
+    )
+
+    private fun syncComposeState(now: Long, link: LinkStatus, battery: BatterySnapshot, ride: RideState) {
+        val waiting = link.reconnecting && link.error != null
+        val idle = link.phase == LinkPhase.IDLE
+        val label = when {
+            waiting -> "Waiting"
+            link.phase == LinkPhase.CONNECTING -> if (link.reconnecting) "Reconnecting" else "Connecting"
+            link.phase == LinkPhase.READY && link.live -> "Live"
+            link.phase == LinkPhase.READY && link.silentSince > 0 -> "No data"
+            link.phase == LinkPhase.READY -> "Connected"
+            idle && link.error == BLUETOOTH_OFF -> "Bluetooth off"
+            else -> "Offline"
+        }
+        val fault = idle && link.error != null && link.error !in CALM_ERRORS
+        val attention = (link.phase == LinkPhase.READY && link.silentSince > 0) || fault || waiting
+
+        val navFrame = host.navPreview.frame?.takeIf { it.active && !host.navPreview.testRunning }
+        val navSummary = navFrame?.let { frame ->
+            val m = frame.distanceMeters.coerceAtLeast(0)
+            val dist = if (m < 1000) "$m m" else "${m / 1000}.${m % 1000 / 100} km"
+            val road = frame.roadText.trim().ifEmpty { "Navigating" }
+            val suffix = if (host.navPreview.display == NavDisplay.SHOWING) " · On scooter" else ""
+            HomeNavSummary(Icons.turnName(frame.turn), road, "Next turn in $dist$suffix")
+        }
+
+        val charging = ride.charging
+        val liveCard = when {
+            ride.riding -> {
+                val dist = Amounts.distance(ride.distanceM)
+                val dur = if (ride.durationS < 3600) Amount(Fmt.timer(ride.durationS)) else Amounts.duration(ride.durationS)
+                HomeLiveCard(
+                    isCharging = false,
+                    title = "Riding",
+                    gpsSearching = ride.gps != GpsStatus.FIX,
+                    statAValue = dist.value,
+                    statAUnit = dist.unit,
+                    statBValue = dur.value,
+                    statBUnit = dur.unit.ifEmpty { null },
+                    statCValue = ride.peakKmh.roundToInt().toString(),
+                    statCUnit = "km/h"
+                )
+            }
+            charging != null -> {
+                val targetTitle = if (Alerts.enabled(ctx, AlertKind.CHARGE_TARGET)) {
+                    val t = Alerts.chargeTarget(ctx)
+                    if (t < 100) "Charging · Target $t %" else "Charging · Target full"
+                } else "Charging"
+                val dur = Amounts.duration(charging.durationS)
+                val rateVal = if (charging.durationS >= RATE_AFTER_S) charging.percentPerHour.roundToInt().toString() else Amounts.NONE
+                val rateUnit = if (charging.durationS >= RATE_AFTER_S) "%/h" else null
+                HomeLiveCard(
+                    isCharging = true,
+                    title = targetTitle,
+                    gpsSearching = false,
+                    statAValue = charging.socEnd.roundToInt().toString(),
+                    statAUnit = "%",
+                    statBValue = dur.value,
+                    statBUnit = dur.unit.ifEmpty { null },
+                    statCValue = rateVal,
+                    statCUnit = rateUnit
+                )
+            }
+            else -> null
+        }
+
+        val parkedCard = parked?.let { spot ->
+            val street = parkedStreet
+            val ago = parkedAgo(spot.time, now)
+            val headline = street ?: "Parked"
+            val approx = if (spot.accuracyM >= 50.0) " · Approx." else ""
+            val supporting = (if (street != null) "Parked · $ago" else ago.removePrefix("at ").replaceFirstChar { it.uppercaseChar() }) + approx
+            HomeParkedCard(headline, supporting)
+        }
+
+        val totalSoc = totalCharge(battery)
+        val soh = healthOf(battery)
+        val tempVal = if (tempIsOdometer) {
+            host.odometerKm?.let { Amount(Fmt.decimal(it, 0), "km") }
+        } else {
+            temperatureOf(battery)?.let { Amount(Fmt.decimal(it), "°C") }
+        }
+        val todayAmt = if (todayShownM < 50) Amount("0", "km") else Amounts.distance(todayShownM)
+        val etaMin: Long? = etaMinutes(battery, ride)?.toLong()
+        val fourthAmt: Amount = when {
+            fourthIsEta == true && etaMin != null -> if (etaMin < 60L) Amount(etaMin.toString(), "min") else Amounts.duration(etaMin * 60L)
+            fourthIsEta == true -> Amount(Amounts.NONE)
+            else -> Amounts.efficiency(host.range?.kmPerPercent ?: efficiency?.kmPerPercent)
+        }
+        val lastRide = host.lastRide?.takeIf { !ride.riding }
+        val lastRideTitle = lastRide?.let { RideTitle.of(it) }
+        val lastRideSupp = lastRide?.let {
+            val whenDay = if (it.start >= midnight(now)) "Today" else if (it.start >= midnight(midnight(now) - 1)) "Yesterday" else Fmt.date(it.start)
+            "$whenDay · ${Amounts.distance(it.distanceM).text}"
+        }
+        val call = host.callState
+        val callDetailText = if (call.phase == CallPhase.IDLE) "" else {
+            val uptime = SystemClock.elapsedRealtime()
+            when {
+                call.phase == CallPhase.RINGING -> "Incoming call"
+                call.phase == CallPhase.ENDED -> if (call.connectedAt > 0) "Ended · ${Fmt.timer(call.durationS(uptime).toLong())}" else "Missed"
+                call.outgoing && call.connectedAt == 0L -> "Calling"
+                else -> Fmt.timer(call.durationS(uptime).toLong())
+            }
+        }
+        val moving = ride.riding && ride.speedKmh >= 1.5
+        val warningLabel = when (warningKind) {
+            Warning.LOCATION -> "Rides off"
+            Warning.GPS_OFF -> "GPS off"
+            Warning.NONE -> null
+        }
+
+        uiState.value = HomeUiState(
+            scooterName = host.scooterName,
+            subtitle = bar.subtitle?.toString(),
+            demoLabel = if (host.demoActive) Demo.scenario?.label else null,
+            linkPhase = link.phase,
+            connectionLabel = label,
+            connectionAttention = attention,
+            reconnecting = link.reconnecting,
+            sweepCounter = sweepCounter,
+            totalSoc = totalSoc,
+            pack1Soc = battery.pack1.soc,
+            pack2Soc = battery.pack2.soc,
+            packCount = caps.packCount,
+            rangeKm = host.range?.km,
+            rangeEstimated = host.range?.estimated ?: true,
+            speedKmh = ride.speedKmh,
+            moving = moving,
+            charging = charging != null,
+            batteryFresh = battery.fresh,
+            warningLabel = warningLabel,
+            callState = call.takeIf { it.phase != CallPhase.IDLE },
+            callOnScooter = host.callFeed == ClusterFeed.SHOWING,
+            callDetail = callDetailText,
+            navSummary = navSummary,
+            liveCard = liveCard,
+            parked = parkedCard,
+            healthText = soh?.roundToInt()?.toString() ?: Amounts.NONE,
+            tempLabel = if (tempIsOdometer) "Odometer" else "Battery temp",
+            tempIcon = if (tempIsOdometer) "speed" else "device_thermostat",
+            tempValue = tempVal?.value ?: Amounts.NONE,
+            tempUnit = tempVal?.unit?.ifEmpty { null },
+            todayValue = todayAmt.value,
+            todayUnit = todayAmt.unit.ifEmpty { null },
+            fourthLabel = if (fourthIsEta == true) "Full in" else "Efficiency",
+            fourthIcon = if (fourthIsEta == true) "timer" else "bolt",
+            fourthValue = fourthAmt.value,
+            fourthUnit = fourthAmt.unit.ifEmpty { null },
+            showHealth = caps.health,
+            showTemp = caps.temperature || caps.odometer,
+            vehicleState = host.vehicle,
+            showIgnition = caps.ignition,
+            showHandleLock = caps.handleLock,
+            showImmobilised = caps.immobilised,
+            showSpeedLimit = caps.speedLimit,
+            media = host.mediaState,
+            mediaOnScooter = host.musicFeed == ClusterFeed.SHOWING,
+            lastRideTitle = lastRideTitle,
+            lastRideSupporting = lastRideSupp,
+            hasActiveScooter = host.activeScooter != null
+        )
     }
 
     private fun renderBar(link: LinkStatus, battery: BatterySnapshot, now: Long) {

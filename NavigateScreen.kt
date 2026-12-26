@@ -44,9 +44,24 @@ import java.util.Locale
  */
 class NavigateScreen(private val host: Host) : Screen {
     private val ctx = host.context
+    private val uiState = androidx.compose.runtime.mutableStateOf(NavigateUiState())
+    private var composeEndedLongRoute = false
+    private val composeView = androidx.compose.ui.platform.ComposeView(ctx).apply {
+        layoutParams = FrameLayout.LayoutParams(MATCH, MATCH)
+        setViewCompositionStrategy(androidx.compose.ui.platform.ViewCompositionStrategy.DisposeOnDetachedFromWindow)
+        setContent {
+            RutaTheme(
+                connected = RutaThemeState.connected,
+                brand = RutaThemeState.brand,
+                themeMode = RutaThemeState.mode
+            ) {
+                NavigateScreenUi(uiState.value, navigateCallbacks())
+            }
+        }
+    }
     private val bar = TopAppBar(ctx, large = true).apply { title = "Navigate" }
     private val scaffold = Scaffold(ctx, bar)
-    override val view: View = scaffold
+    override val view: View = composeView
 
     /** What the status dot claims about the scooter display (labels ≤ 2 words; [spoken] is the long form). */
     private enum class Mirror(val label: String, val tone: Tone, val spoken: String) {
@@ -340,7 +355,7 @@ class NavigateScreen(private val host: Host) : Screen {
         bindSetup(link)
         bindDisplayCaps()
 
-        hero.contentDescription = if (frame == null) "No route. Start navigation in Google Maps."
+        val desc = if (frame == null) "No route. Start navigation in Google Maps."
         else buildString {
             append(Icons.turnDescription(frame.turn)).append(", ")
             append(distance.text).append(' ').append(distanceUnit.text)
@@ -349,6 +364,74 @@ class NavigateScreen(private val host: Host) : Screen {
             append(". ").append(arrival.spoken).append(", ").append(timeLeft.spoken).append(", ").append(kmLeft.spoken)
             append(". ").append(mirror.spoken)
         }
+        hero.contentDescription = desc
+        syncComposeState(frame, mirror, link, desc)
+    }
+
+    private fun navigateCallbacks() = NavigateCallbacks(
+        onExplainHero = { explainHero() },
+        onExplainRange = { explainRange() },
+        onOpenMaps = { openMaps() },
+        onToggleDirections = { on ->
+            host.setEnabled(Feature.DIRECTIONS, on)
+            render(System.currentTimeMillis())
+        },
+        onRequestAccess = { request(AppPermission.NOTIFICATION_ACCESS) },
+        onRequestLocation = { request(AppPermission.LOCATION) },
+        onConnect = { connect() },
+        onShowSetup = { showSetup() },
+        onShowTroubleshoot = { showTroubleshoot() }
+    )
+
+    private fun syncComposeState(frame: NavFrame?, mirror: Mirror, link: LinkStatus, heroDesc: String) {
+        val access = host.permission(AppPermission.NOTIFICATION_ACCESS)
+        val accessOk = access == PermissionState.GRANTED || access == PermissionState.NOT_NEEDED || NavBridge.listenerConnected
+        val location = host.permission(AppPermission.LOCATION)
+        val fine = ctx.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val locationOk = fine || location == PermissionState.GRANTED || location == PermissionState.NOT_NEEDED
+        val directionsOn = host.isEnabled(Feature.DIRECTIONS)
+        val allReady = accessOk && locationOk && link.phase == LinkPhase.READY && directionsOn
+        val setupNeeded = host.caps.displaySetupSteps.isNotEmpty()
+
+        val arrivalParts = arrival.display.split(' ', limit = 2)
+        val timeParts = timeLeft.display.split(' ', limit = 2)
+        val kmParts = kmLeft.display.split(' ', limit = 2)
+
+        uiState.value = NavigateUiState(
+            hasRoute = frame != null,
+            endedLongRoute = composeEndedLongRoute,
+            turn = frame?.turn,
+            thenTurn = thenTurn,
+            distanceText = distance.text.toString(),
+            distanceUnit = distanceUnit.text.toString(),
+            road = spokenRoad,
+            arrivalText = arrivalParts.getOrElse(0) { "—" },
+            arrivalUnit = arrivalParts.getOrNull(1),
+            timeLeftText = timeParts.getOrElse(0) { "—" },
+            timeLeftUnit = timeParts.getOrNull(1),
+            kmLeftText = kmParts.getOrElse(0) { "—" },
+            kmLeftUnit = kmParts.getOrNull(1),
+            statusLabel = mirror.label,
+            statusTone = mirror.tone,
+            isLive = frame != null && mirror == Mirror.LIVE,
+            isTileVivid = mirror == Mirror.LIVE || mirror == Mirror.SENDING || mirror == Mirror.TEST,
+            isErrorStatus = mirror == Mirror.REJECTED,
+            heroContentDesc = heroDesc,
+            rangeVerdict = rangeShown,
+            showAccessRow = !accessOk,
+            accessButtonLabel = if (access == PermissionState.BLOCKED) "Settings" else "Allow",
+            showLocationRow = !locationOk,
+            locationSupporting = if (location == PermissionState.PARTIAL) "Approximate" else "Needed",
+            locationButtonLabel = if (location == PermissionState.BLOCKED) "Settings" else "Allow",
+            showScooterRow = link.phase != LinkPhase.READY,
+            scooterConnecting = link.phase == LinkPhase.CONNECTING,
+            showDisplaySwitch = host.caps.nav != null,
+            directionsEnabled = directionsOn,
+            showSetupRow = setupNeeded && !setupDone,
+            showSetupTopAction = setupNeeded && setupDone,
+            showTroubleshootRow = frame == null,
+            troubleshootSupporting = if (allReady) null else "Quick checks"
+        )
     }
 
     // ------------------------------------------------------------------ hero binding
@@ -367,9 +450,11 @@ class NavigateScreen(private val host: Host) : Screen {
         troubleshootRow.visible(!route)
         if (route) {
             routeStartedAt = SystemClock.elapsedRealtime()
+            composeEndedLongRoute = false
             idleTitle.show("Start in Maps")
         } else {
             val endedLongRoute = routeStartedAt > 0L && SystemClock.elapsedRealtime() - routeStartedAt >= 60_000L
+            composeEndedLongRoute = endedLongRoute
             routeStartedAt = 0L
             idleTitle.show(if (endedLongRoute) "Route ended · Start in Maps" else "Start in Maps")
             lastTurn = null; fullRoad = null; tftRoad = null; spokenRoad = ""; thenTurn = null; rangeLevel = null; thenPill.visibility = View.GONE; setPulse(false)
@@ -685,6 +770,7 @@ class NavigateScreen(private val host: Host) : Screen {
         setupDone = true
         DisplaySetup.markDone(ctx)
         bindSetupDone()
+        render(System.currentTimeMillis())
     }
 
     private fun showTroubleshoot() {

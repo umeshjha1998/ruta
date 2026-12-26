@@ -87,9 +87,27 @@ class MoreScreen(private val host: Host) : Screen {
 
     private val ctx = host.context
     private val scope = Ui.scope()
+    private val uiState = androidx.compose.runtime.mutableStateOf(MoreUiState())
+    private val composeView = androidx.compose.ui.platform.ComposeView(ctx).apply {
+        layoutParams = FrameLayout.LayoutParams(MATCH, MATCH)
+        setViewCompositionStrategy(androidx.compose.ui.platform.ViewCompositionStrategy.DisposeOnDetachedFromWindow)
+        setContent {
+            RutaTheme(
+                connected = RutaThemeState.connected,
+                brand = RutaThemeState.brand,
+                themeMode = RutaThemeState.mode
+            ) {
+                MoreScreenUi(uiState.value, moreCallbacks())
+            }
+        }
+    }
+    private val rootFrame = FrameLayout(ctx).apply {
+        layoutParams = FrameLayout.LayoutParams(MATCH, MATCH)
+        addView(composeView)
+    }
     private val bar = TopAppBar(ctx, large = true).apply { title = "More" }
     private val main = Scaffold(ctx, bar)
-    override val view: View = main
+    override val view: View = rootFrame
 
     private var shown = false
     private var entered = false
@@ -288,7 +306,158 @@ class MoreScreen(private val host: Host) : Screen {
         renderHandlebar()
         renderAlerts(force = false)
         renderAbout()
+        syncComposeState()
         if (diagnosticsOpen) diagnostics?.render(now, force = false)
+    }
+
+    private fun moreCallbacks() = MoreCallbacks(
+        onScooterClick = { scooter ->
+            if (linked(scooter.mac) || !usable(scooter)) openOptions(scooter) else connectTo(scooter)
+        },
+        onAddScooter = { addScooter() },
+        onTransferScooter = { openTransferSheet() },
+        onToggleFeature = { feature, on ->
+            host.setEnabled(feature, on)
+            syncComposeState()
+        },
+        onOpenIconPicker = { openIconPicker() },
+        onSelectThemeMode = { idx ->
+            val mode = ThemeMode.entries.getOrElse(idx) { ThemeMode.DARK }
+            host.setThemeMode(mode)
+            syncComposeState()
+        },
+        onAllowAlerts = { allowAlerts() },
+        onToggleAlert = { kind, on ->
+            Alerts.setEnabled(ctx, kind, on)
+            if (kind == AlertKind.PARKING && !on) Parking.forget(ctx)
+            renderAlerts(force = true)
+            syncComposeState()
+        },
+        onSelectChargeTarget = { idx ->
+            setTarget(idx)
+            syncComposeState()
+        },
+        onTogglePermissions = {
+            permissionsExpanded = !permissionsExpanded
+            renderPermissionsVisibility()
+            syncComposeState()
+        },
+        onRequestPermission = { perm ->
+            if (host.permission(perm) == PermissionState.BLOCKED) host.openAppSettings()
+            else host.requestPermission(perm)
+        },
+        onToggleExperimental = { on ->
+            host.setExperimental(on)
+            syncComposeState()
+        },
+        onToggleIqubeClock = { on ->
+            host.setIqubeClock(on)
+            syncComposeState()
+        },
+        onExportCsv = { exportCsv() },
+        onOpenDiagnostics = { openDiagnostics() },
+        onOpenSource = { openSource() },
+        onOpenLicences = { openLicences() }
+    )
+
+    private fun syncComposeState() {
+        val list = runCatching { host.savedScooters }.getOrElse { emptyList() }
+        val active = runCatching { host.activeScooter?.mac }.getOrNull()
+        val link = host.link
+        val scooterItems = list.map { scooter ->
+            val isActive = active?.equals(scooter.mac, ignoreCase = true) == true
+            val mine = link.address?.equals(scooter.mac, ignoreCase = true) == true
+            val phase = if (mine) link.phase else LinkPhase.IDLE
+            val isUsable = usable(scooter)
+            val ble = scooter.bleName.ifBlank { CapsUi.unnamed(scooter.brand) }
+            val name = if (scooter.brand == Brand.HERO_VIDA) ble else "${scooter.brand.displayName} · $ble"
+            val sub = when {
+                !isUsable -> "$name · ${CapsUi.DISABLED_NOTE}"
+                phase == LinkPhase.READY -> "$name · Connected"
+                phase == LinkPhase.CONNECTING -> "$name · Connecting"
+                else -> name
+            }
+            ScooterRowUi(
+                scooter = scooter,
+                title = scooter.nickname.ifBlank { PairingRules.DEFAULT_NICKNAME },
+                subtitle = sub,
+                brandSpec = BrandThemeRegistry.of(scooter.brand.id),
+                isActive = isActive && isUsable,
+                isConnected = phase == LinkPhase.READY && isUsable,
+                isConnecting = phase == LinkPhase.CONNECTING && isUsable,
+                usable = isUsable
+            )
+        }
+
+        val caps = host.caps
+        val featureItems = Feature.entries.map { feature ->
+            MoreFeatureUi(
+                feature = feature,
+                label = feature.label,
+                icon = feature.icon,
+                checked = host.isEnabled(feature),
+                visible = CapsUi.supports(caps, feature),
+                subtitle = if (feature == Feature.HANDLEBAR) handlebarText else null
+            )
+        }
+
+        val range = Alerts.enabled(ctx, AlertKind.RANGE)
+        val charge = Alerts.enabled(ctx, AlertKind.CHARGE_TARGET)
+        val stopped = Alerts.enabled(ctx, AlertKind.CHARGE_STOPPED)
+        val parking = Alerts.enabled(ctx, AlertKind.PARKING)
+        val messages = Alerts.enabled(ctx, AlertKind.MESSAGE_SENDER)
+        val target = Alerts.chargeTarget(ctx)
+        val demo = host.demoActive
+
+        val permItems = AppPermission.entries.map { perm ->
+            val st = host.permission(perm)
+            val missing = st != PermissionState.GRANTED && st != PermissionState.NOT_NEEDED
+            val sup = when (st) {
+                PermissionState.GRANTED -> "Granted"
+                PermissionState.NOT_NEEDED -> "Not needed"
+                PermissionState.PARTIAL -> "Approximate"
+                PermissionState.BLOCKED -> "Blocked"
+                PermissionState.DENIED -> "Needed"
+            }
+            val btn = if (!missing) null else if (st == PermissionState.BLOCKED) "Settings" else "Allow"
+            MorePermissionUi(
+                permission = perm,
+                title = perm.label,
+                icon = perm.icon,
+                supporting = sup,
+                isError = missing,
+                actionLabel = btn
+            )
+        }
+
+        val brands = list.map { it.brand }
+        val ver = host.versionName.ifEmpty { FALLBACK_VERSION }
+        uiState.value = MoreUiState(
+            scooters = scooterItems,
+            features = featureItems,
+            iconVariantLabel = currentIconVariant().label,
+            themeModeIndex = host.themeMode.ordinal,
+            showAlertAccessRow = !demo && (range || charge || stopped) && alertAccess != AlertAccess.ON,
+            alertAccessButton = if (alertAccess == AlertAccess.ASK && !notificationsBlocked) "Allow" else "Settings",
+            rangeAlert = range,
+            chargeAlert = charge,
+            stoppedAlert = stopped,
+            stoppedAlertSubtitle = if (target >= 100) "Before full" else "Before $target %",
+            parkingAlert = parking,
+            messageAlert = messages,
+            showMessageAlert = CapsUi.messageAlerts(caps),
+            chargeTargetIndex = Alerts.TARGETS.indexOf(target).coerceAtLeast(0),
+            chargeTargetEnabled = charge || stopped,
+            permissionsMissingCount = permItems.count { it.actionLabel != null },
+            permissionsExpanded = permissionsExpanded,
+            permissions = permItems,
+            experimentalOn = host.experimentalOn,
+            iqubeClock = host.iqubeClock,
+            versionText = "$ver · ${CapsUi.aboutBrands(host.experimentalOn)}",
+            hasSourceRepo = hasRepository(),
+            sourceLabel = sourceLabel(),
+            notAffiliatedLines = CapsUi.notAffiliated(host.experimentalOn, brands)
+        )
     }
 
     private fun renderAbout() {
@@ -323,6 +492,7 @@ class MoreScreen(private val host: Host) : Screen {
             }
         } else list.forEach { scooterRows[it.mac]?.bind(it) }
         renderScooters()
+        syncComposeState()
     }
 
     private fun renderScooters() {
@@ -654,7 +824,7 @@ class MoreScreen(private val host: Host) : Screen {
     private fun openDiagnostics(animate: Boolean = true) {
         val page = diagnostics ?: Diagnostics().also {
             diagnostics = it
-            main.addView(it.gate, FrameLayout.LayoutParams(MATCH, MATCH))
+            rootFrame.addView(it.gate, FrameLayout.LayoutParams(MATCH, MATCH))
         }
         diagnosticsOpen = true
         val v = page.gate
@@ -662,7 +832,7 @@ class MoreScreen(private val host: Host) : Screen {
         // The second tap of a double tap on the Diagnostics row must not start a test (W3).
         v.open(ClickGuard.WINDOW_MS)
         v.visibility = View.VISIBLE
-        if (animate && Motion.enabled() && main.isAttachedToWindow) {
+        if (animate && Motion.enabled() && rootFrame.isAttachedToWindow) {
             v.alpha = 0f
             v.translationX = ctx.dpf(48f)
             v.animate().alpha(1f).translationX(0f).setDuration(Motion.MEDIUM2).setInterpolator(Motion.emphasizedDecelerate).start()
@@ -687,6 +857,7 @@ class MoreScreen(private val host: Host) : Screen {
     /** Keeps TalkBack off the list underneath while the sub-page covers it. */
     private fun setMainHidden(hidden: Boolean) {
         val mode = if (hidden) View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS else View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        composeView.importantForAccessibility = mode
         bar.importantForAccessibility = mode
         main.page.importantForAccessibility = mode
     }
