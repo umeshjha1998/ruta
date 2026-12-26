@@ -288,6 +288,17 @@ class MainActivity : androidx.activity.ComponentActivity(), Host {
     // ================================================================ lifecycle
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, ex ->
+            runCatching {
+                val sw = java.io.StringWriter()
+                ex.printStackTrace(java.io.PrintWriter(sw))
+                val msg = sw.toString().take(4000)
+                DiagLog.append("CRASH on ${thread.name}: $msg")
+                java.io.File(filesDir, "last_crash.txt").writeText(msg)
+            }
+            prevHandler?.uncaughtException(thread, ex)
+        }
         super.onCreate(savedInstanceState)
         // Process-wide roles: re-read on recreation. Palette (wallpaper) changes arrive in onConfigurationChanged (assetsPaths) and rebuild the shell in place.
         if (Theme.initialized) Theme.reload(this) else Theme.init(this)
