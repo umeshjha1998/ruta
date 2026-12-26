@@ -14,7 +14,7 @@ android {
         applicationId = "dev.codesurgen.ruta"
         minSdk = 30
         targetSdk = 36
-        versionCode = 111
+        versionCode = 112
         versionName = "1.1.0"
     }
 
@@ -47,6 +47,9 @@ android {
                 storePassword = System.getenv("RUTA_KEYSTORE_PASS")
                 keyAlias = System.getenv("RUTA_KEY_ALIAS")
                 keyPassword = System.getenv("RUTA_KEY_PASS") ?: System.getenv("RUTA_KEYSTORE_PASS")
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
             }
         }
     }
