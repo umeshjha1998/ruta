@@ -132,7 +132,7 @@ private val ANSWER = arrayOf(Manifest.permission.ANSWER_PHONE_CALLS)
  * real state and reconnects as on launch (or shows Welcome again when no scooter was added).
  */
 @OptIn(ExperimentalCoroutinesApi::class)
-class MainActivity : Activity(), Host {
+class MainActivity : androidx.activity.ComponentActivity(), Host {
     private val ui = Ui.scope()
     /** One storage thread keeps writes ordered. */
     private val io = Dispatchers.IO.limitedParallelism(1)
@@ -969,7 +969,7 @@ class MainActivity : Activity(), Host {
     }
 
     @Suppress("OVERRIDE_DEPRECATION")
-    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (grantResults.isEmpty()) return // Dialog dismissed without an answer.
         val results = permissions.indices.associate { permissions[it] to (grantResults.getOrNull(it) == PackageManager.PERMISSION_GRANTED) }
