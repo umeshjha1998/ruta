@@ -420,4 +420,10 @@ interface Host {
 
     /** Imports scooter connections from JSON (file picker) and sets the imported scooter active. */
     fun importScooters() {}
+
+    /** Current light/dark/system theme preference (independent of connected-brand accent). */
+    val themeMode: ThemeMode get() = ThemeMode.DARK
+
+    /** Persists and applies a new light/dark/system theme preference without altering brand selection. */
+    fun setThemeMode(mode: ThemeMode) {}
 }

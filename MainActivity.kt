@@ -291,6 +291,7 @@ class MainActivity : Activity(), Host {
         super.onCreate(savedInstanceState)
         // Process-wide roles: re-read on recreation. Palette (wallpaper) changes arrive in onConfigurationChanged (assetsPaths) and rebuild the shell in place.
         if (Theme.initialized) Theme.reload(this) else Theme.init(this)
+        syncThemeState()
         DiagLog.init(this)
         Icons.onMissing = { DiagLog.append(it) }
         NavBridge.log = DiagLog::append
@@ -2546,11 +2547,40 @@ class MainActivity : Activity(), Host {
     private fun render() {
         // Stopped: no view work (and no spring frames) in the background; onStart renders again.
         if (!visible || !::current.isInitialized || !::root.isInitialized) return
+        syncThemeState()
         val now = System.currentTimeMillis()
         // A small dot on Navigate while a route is active and another tab is in front.
         val routing = if (Demo.active) Demo.live?.nav != null else NavBridge.cue != null
         nav.setBadge(Destination.NAVIGATE.ordinal, if (routing && tab != Destination.NAVIGATE) 0 else null)
         foreground()?.let { (name, screen) -> screenCall(name, "render", Unit) { screen.render(now) } }
+    }
+
+    override val themeMode: ThemeMode get() = ThemePrefs.get(this)
+
+    override fun setThemeMode(mode: ThemeMode) {
+        ThemePrefs.set(this, mode)
+        syncThemeState()
+        scheduleRender()
+    }
+
+    private fun syncThemeState() {
+        val mode = ThemePrefs.get(this)
+        val isDark = when (mode) {
+            ThemeMode.DARK -> true
+            ThemeMode.LIGHT -> false
+            ThemeMode.SYSTEM -> (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        }
+        val connected = (::current.isInitialized && current.phase == LinkPhase.READY) || (Demo.active && active != null)
+        val brand = if (connected) active?.brand else null
+        RutaThemeState.mode = mode
+        RutaThemeState.connected = connected
+        RutaThemeState.brand = brand
+        val spec = BrandThemeRegistry.resolve(connected, brand)
+        Theme.applyPalette(resolvePaletteForContext(this, spec, isDark), dynamic = Build.VERSION.SDK_INT >= 31)
+        if (Build.VERSION.SDK_INT >= 30) {
+            val lightMask = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            window.insetsController?.setSystemBarsAppearance(if (isDark) 0 else lightMask, lightMask)
+        }
     }
 
     private fun hideKeyboard() {
