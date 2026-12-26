@@ -694,7 +694,13 @@ fun <T : View> RutaAndroidView(
     modifier: Modifier = Modifier,
     update: (T) -> Unit = {}
 ) {
-    AndroidView(factory = factory, modifier = modifier, update = update)
+    AndroidView(
+        factory = { ctx ->
+            factory(ctx).also { v -> (v.parent as? ViewGroup)?.removeView(v) }
+        },
+        modifier = modifier,
+        update = update
+    )
 }
 
 /**
