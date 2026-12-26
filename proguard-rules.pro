@@ -1,13 +1,12 @@
--dontobfuscate
--keep class dev.codesurgen.ruta.** { *; }
+-keep class dev.codesurgen.ruta.RutaApp { *; }
+-keep class dev.codesurgen.ruta.MainActivity { *; }
+-keep class dev.codesurgen.ruta.RideService { *; }
+-keep class dev.codesurgen.ruta.MapsNavigationListener { *; }
+-keep class dev.codesurgen.ruta.Ui { *; }
+-keep class dev.codesurgen.ruta.Demo { *; }
+-keep class dev.codesurgen.ruta.DemoData { *; }
 -keep class kotlin.Unit { *; }
--keep interface kotlinx.coroutines.** { *; }
--keep class kotlinx.coroutines.** { *; }
--keep class androidx.startup.** { *; }
--keep class androidx.lifecycle.** { *; }
--keep class androidx.savedstate.** { *; }
--keep class androidx.activity.** { *; }
--keep class androidx.compose.** { *; }
+-keep interface kotlinx.coroutines.CoroutineScope { *; }
 -keepclassmembers class * {
     @android.webkit.JavascriptInterface <methods>;
 }

@@ -14,7 +14,7 @@ android {
         applicationId = "dev.codesurgen.ruta"
         minSdk = 30
         targetSdk = 36
-        versionCode = 116
+        versionCode = 117
         versionName = "1.1.0"
     }
 
@@ -68,7 +68,14 @@ android {
 
     packaging {
         resources {
-            excludes += listOf("META-INF/*.kotlin_module", "META-INF/LICENSE*", "META-INF/NOTICE*")
+            excludes += listOf(
+                "META-INF/*.kotlin_module",
+                "META-INF/*.version",
+                "META-INF/LICENSE*",
+                "META-INF/NOTICE*",
+                "DebugProbesKt.bin",
+                "kotlin/**"
+            )
         }
     }
 }
